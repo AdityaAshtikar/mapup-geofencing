@@ -1,8 +1,10 @@
 package validator_test
 
 import (
+	"errors"
 	"testing"
 
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/validator"
 )
 
@@ -21,6 +23,51 @@ func TestValidateGeofenceValid(t *testing.T) {
 	}
 }
 
+func TestValidateGeofenceFewerThanThreeUniqueVertices(t *testing.T) {
+	// Case 1: All 4 points are the same coordinate (1 unique point)
+	coordsSinglePoint := [][]float64{
+		{37.7749, -122.4194},
+		{37.7749, -122.4194},
+		{37.7749, -122.4194},
+		{37.7749, -122.4194},
+	}
+	err := validator.ValidateGeofence("Single Point", "delivery_zone", coordsSinglePoint)
+	if err == nil {
+		t.Fatal("expected error for 1 unique vertex, got nil")
+	}
+	var valErr *apperror.ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected ValidationError, got %T", err)
+	}
+
+	// Case 2: Only 2 unique vertices (a line back and forth, not a polygon)
+	coordsLine := [][]float64{
+		{37.7749, -122.4194},
+		{37.7849, -122.4194},
+		{37.7749, -122.4194},
+		{37.7749, -122.4194},
+	}
+	err = validator.ValidateGeofence("Line Segment", "delivery_zone", coordsLine)
+	if err == nil {
+		t.Fatal("expected error for 2 unique vertices, got nil")
+	}
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected ValidationError, got %T", err)
+	}
+
+	// Case 3: Exactly 3 unique vertices + 1 closing point (triangle) -> Valid
+	coordsTriangle := [][]float64{
+		{37.7749, -122.4194},
+		{37.7849, -122.4194},
+		{37.7849, -122.4094},
+		{37.7749, -122.4194},
+	}
+	err = validator.ValidateGeofence("Triangle Zone", "delivery_zone", coordsTriangle)
+	if err != nil {
+		t.Fatalf("expected 3 unique vertices to be valid, got: %v", err)
+	}
+}
+
 func TestValidateGeofenceInvalidCategory(t *testing.T) {
 	coords := [][]float64{
 		{37.7749, -122.4194},
@@ -33,6 +80,10 @@ func TestValidateGeofenceInvalidCategory(t *testing.T) {
 	err := validator.ValidateGeofence("Zone", "non_existent_category", coords)
 	if err == nil {
 		t.Fatal("expected error for invalid category, got nil")
+	}
+	var valErr *apperror.ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected ValidationError, got %T", err)
 	}
 }
 

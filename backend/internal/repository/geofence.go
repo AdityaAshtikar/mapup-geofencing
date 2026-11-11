@@ -2,10 +2,13 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/geo"
 	"mapup-geofencing/internal/model"
 )
@@ -39,6 +42,10 @@ func (r *postgresGeofenceRepository) Create(ctx context.Context, g *model.Geofen
 
 	_, err := r.pool.Exec(ctx, query, g.ID, g.Name, g.Description, wkt, g.Category, g.CreatedAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.ConstraintName == "chk_geofences_valid_polygon" {
+			return apperror.NewValidationError("invalid polygon geometry: boundary is self-intersecting or topologically invalid")
+		}
 		return fmt.Errorf("failed to insert geofence: %w", err)
 	}
 

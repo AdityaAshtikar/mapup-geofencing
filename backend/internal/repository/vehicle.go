@@ -9,14 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/model"
-)
-
-var (
-	// ErrDuplicateVehicle is returned when a vehicle_number already exists in the database
-	ErrDuplicateVehicle = errors.New("vehicle with this vehicle_number already exists")
-	// ErrVehicleNotFound is returned when a vehicle is not found
-	ErrVehicleNotFound = errors.New("vehicle not found")
 )
 
 // VehicleRepository defines data access methods for vehicles
@@ -51,8 +45,9 @@ func (r *postgresVehicleRepository) Create(ctx context.Context, v *model.Vehicle
 	_, err := r.pool.Exec(ctx, query, v.ID, v.VehicleNumber, v.DriverName, v.VehicleType, v.Phone, v.Status, v.CreatedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
-			return ErrDuplicateVehicle
+		// Specifically target unique constraint on vehicle_number; do not misclassify other unique violations
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "vehicles_vehicle_number_key" {
+			return apperror.ErrDuplicateVehicle
 		}
 		return fmt.Errorf("failed to insert vehicle: %w", err)
 	}
@@ -102,7 +97,7 @@ func (r *postgresVehicleRepository) GetByID(ctx context.Context, id string) (*mo
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrVehicleNotFound
+			return nil, apperror.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get vehicle by id: %w", err)
 	}

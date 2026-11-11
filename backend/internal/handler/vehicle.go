@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"mapup-geofencing/internal/repository"
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/response"
 	"mapup-geofencing/internal/service"
 )
@@ -33,11 +33,16 @@ func (h *VehicleHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.service.Register(r.Context(), input)
 	if err != nil {
-		if errors.Is(err, repository.ErrDuplicateVehicle) {
+		var valErr *apperror.ValidationError
+		if errors.As(err, &valErr) {
+			response.Error(w, http.StatusBadRequest, valErr.Error(), start)
+			return
+		}
+		if errors.Is(err, apperror.ErrDuplicateVehicle) {
 			response.Error(w, http.StatusConflict, err.Error(), start)
 			return
 		}
-		response.Error(w, http.StatusBadRequest, err.Error(), start)
+		response.Error(w, http.StatusInternalServerError, "failed to register vehicle", start)
 		return
 	}
 
@@ -50,7 +55,7 @@ func (h *VehicleHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	vehicles, err := h.service.List(r.Context())
 	if err != nil {
-		response.Error(w, http.StatusInternalServerError, "failed to list vehicles: "+err.Error(), start)
+		response.Error(w, http.StatusInternalServerError, "failed to list vehicles", start)
 		return
 	}
 

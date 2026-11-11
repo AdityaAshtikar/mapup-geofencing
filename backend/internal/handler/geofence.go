@@ -2,9 +2,11 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/response"
 	"mapup-geofencing/internal/service"
 )
@@ -31,8 +33,12 @@ func (h *GeofenceHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.service.Create(r.Context(), input)
 	if err != nil {
-		// Business validation or geometry errors return 400
-		response.Error(w, http.StatusBadRequest, err.Error(), start)
+		var valErr *apperror.ValidationError
+		if errors.As(err, &valErr) {
+			response.Error(w, http.StatusBadRequest, valErr.Error(), start)
+			return
+		}
+		response.Error(w, http.StatusInternalServerError, "failed to create geofence", start)
 		return
 	}
 
@@ -47,7 +53,7 @@ func (h *GeofenceHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	geofences, err := h.service.List(r.Context(), categoryFilter)
 	if err != nil {
-		response.Error(w, http.StatusInternalServerError, "failed to list geofences: "+err.Error(), start)
+		response.Error(w, http.StatusInternalServerError, "failed to list geofences", start)
 		return
 	}
 

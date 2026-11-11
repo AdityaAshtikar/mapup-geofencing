@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/handler"
 	"mapup-geofencing/internal/model"
-	"mapup-geofencing/internal/repository"
 	"mapup-geofencing/internal/service"
 )
 
@@ -87,7 +87,7 @@ func TestVehicleHandlerRegisterSuccess(t *testing.T) {
 func TestVehicleHandlerRegisterDuplicate(t *testing.T) {
 	mockSvc := &mockVehicleService{
 		registerFunc: func(ctx context.Context, input service.RegisterVehicleInput) (*service.RegisterVehicleOutput, error) {
-			return nil, repository.ErrDuplicateVehicle
+			return nil, apperror.ErrDuplicateVehicle
 		},
 	}
 
@@ -126,7 +126,7 @@ func TestVehicleHandlerRegisterDuplicate(t *testing.T) {
 func TestVehicleHandlerRegisterValidationError(t *testing.T) {
 	mockSvc := &mockVehicleService{
 		registerFunc: func(ctx context.Context, input service.RegisterVehicleInput) (*service.RegisterVehicleOutput, error) {
-			return nil, errors.New("vehicle_number is required and cannot be empty")
+			return nil, apperror.NewValidationError("vehicle_number is required and cannot be empty")
 		},
 	}
 
@@ -153,6 +153,46 @@ func TestVehicleHandlerRegisterValidationError(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &res)
 	if _, ok := res["time_ns"]; !ok {
 		t.Error("expected time_ns in error response")
+	}
+}
+
+func TestVehicleHandlerRegisterDatabaseError(t *testing.T) {
+	mockSvc := &mockVehicleService{
+		registerFunc: func(ctx context.Context, input service.RegisterVehicleInput) (*service.RegisterVehicleOutput, error) {
+			return nil, errors.New("database connection failed")
+		},
+	}
+
+	h := handler.NewVehicleHandler(mockSvc)
+
+	body := service.RegisterVehicleInput{
+		VehicleNumber: "KA-01-AB-1234",
+		DriverName:    "John Doe",
+		VehicleType:   "truck",
+		Phone:         "+1234567890",
+	}
+
+	bodyBytes, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/vehicles", bytes.NewReader(bodyBytes))
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	// Database errors must return HTTP 500, not HTTP 400
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500 Internal Server Error for DB failure, got %d", w.Code)
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+
+	if _, ok := res["error"]; !ok {
+		t.Error("expected error field in 500 response")
+	}
+	if _, ok := res["time_ns"]; !ok {
+		t.Error("expected time_ns in 500 response")
 	}
 }
 

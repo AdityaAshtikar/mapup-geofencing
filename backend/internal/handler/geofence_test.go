@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/handler"
 	"mapup-geofencing/internal/model"
 	"mapup-geofencing/internal/service"
@@ -91,7 +92,7 @@ func TestGeofenceHandlerCreateSuccess(t *testing.T) {
 func TestGeofenceHandlerCreateValidationError(t *testing.T) {
 	mockSvc := &mockGeofenceService{
 		createFunc: func(ctx context.Context, input service.CreateGeofenceInput) (*service.CreateGeofenceOutput, error) {
-			return nil, errors.New("polygon must be closed: first and last coordinates must be identical")
+			return nil, apperror.NewValidationError("polygon must be closed: first and last coordinates must be identical")
 		},
 	}
 
@@ -114,7 +115,7 @@ func TestGeofenceHandlerCreateValidationError(t *testing.T) {
 	h.Create(w, req)
 
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d", w.Code)
+		t.Fatalf("expected status 400 Bad Request, got %d", w.Code)
 	}
 
 	var res map[string]any
@@ -127,6 +128,51 @@ func TestGeofenceHandlerCreateValidationError(t *testing.T) {
 	}
 	if _, ok := res["time_ns"]; !ok {
 		t.Error("expected time_ns in error response")
+	}
+}
+
+func TestGeofenceHandlerCreateDatabaseError(t *testing.T) {
+	mockSvc := &mockGeofenceService{
+		createFunc: func(ctx context.Context, input service.CreateGeofenceInput) (*service.CreateGeofenceOutput, error) {
+			return nil, errors.New("connection to PostgreSQL pool refused")
+		},
+	}
+
+	h := handler.NewGeofenceHandler(mockSvc)
+
+	body := service.CreateGeofenceInput{
+		Name: "Valid Zone",
+		Coordinates: [][]float64{
+			{37.7749, -122.4194},
+			{37.7849, -122.4194},
+			{37.7849, -122.4094},
+			{37.7749, -122.4094},
+			{37.7749, -122.4194},
+		},
+		Category: "delivery_zone",
+	}
+
+	bodyBytes, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/geofences", bytes.NewReader(bodyBytes))
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	// Database errors must return HTTP 500, not HTTP 400
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500 Internal Server Error for DB failure, got %d", w.Code)
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+
+	if _, ok := res["error"]; !ok {
+		t.Error("expected error field in 500 response")
+	}
+	if _, ok := res["time_ns"]; !ok {
+		t.Error("expected time_ns in 500 response")
 	}
 }
 
