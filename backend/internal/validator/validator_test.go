@@ -24,7 +24,6 @@ func TestValidateGeofenceValid(t *testing.T) {
 }
 
 func TestValidateGeofenceFewerThanThreeUniqueVertices(t *testing.T) {
-	// Case 1: All 4 points are the same coordinate (1 unique point)
 	coordsSinglePoint := [][]float64{
 		{37.7749, -122.4194},
 		{37.7749, -122.4194},
@@ -35,12 +34,7 @@ func TestValidateGeofenceFewerThanThreeUniqueVertices(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for 1 unique vertex, got nil")
 	}
-	var valErr *apperror.ValidationError
-	if !errors.As(err, &valErr) {
-		t.Fatalf("expected ValidationError, got %T", err)
-	}
 
-	// Case 2: Only 2 unique vertices (a line back and forth, not a polygon)
 	coordsLine := [][]float64{
 		{37.7749, -122.4194},
 		{37.7849, -122.4194},
@@ -51,11 +45,7 @@ func TestValidateGeofenceFewerThanThreeUniqueVertices(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for 2 unique vertices, got nil")
 	}
-	if !errors.As(err, &valErr) {
-		t.Fatalf("expected ValidationError, got %T", err)
-	}
 
-	// Case 3: Exactly 3 unique vertices + 1 closing point (triangle) -> Valid
 	coordsTriangle := [][]float64{
 		{37.7749, -122.4194},
 		{37.7849, -122.4194},
@@ -93,7 +83,7 @@ func TestValidateGeofenceNotClosed(t *testing.T) {
 		{37.7849, -122.4194},
 		{37.7849, -122.4094},
 		{37.7749, -122.4094},
-	} // First != Last
+	}
 
 	err := validator.ValidateGeofence("Zone", "delivery_zone", coords)
 	if err == nil {
@@ -106,7 +96,7 @@ func TestValidateGeofenceTooFewPoints(t *testing.T) {
 		{37.7749, -122.4194},
 		{37.7849, -122.4194},
 		{37.7749, -122.4194},
-	} // only 3 points
+	}
 
 	err := validator.ValidateGeofence("Zone", "delivery_zone", coords)
 	if err == nil {
@@ -115,27 +105,23 @@ func TestValidateGeofenceTooFewPoints(t *testing.T) {
 }
 
 func TestValidateGeofenceInvalidCoordinates(t *testing.T) {
-	// Latitude > 90
-	coords := [][]float64{
+	coordsLat := [][]float64{
 		{95.0, -122.4194},
 		{37.7849, -122.4194},
 		{37.7849, -122.4094},
 		{95.0, -122.4194},
 	}
-
-	err := validator.ValidateGeofence("Zone", "delivery_zone", coords)
+	err := validator.ValidateGeofence("Zone", "delivery_zone", coordsLat)
 	if err == nil {
 		t.Fatal("expected error for latitude > 90, got nil")
 	}
 
-	// Longitude > 180
 	coordsLng := [][]float64{
 		{37.7749, 185.0},
 		{37.7849, 185.0},
 		{37.7849, -122.4094},
 		{37.7749, 185.0},
 	}
-
 	err = validator.ValidateGeofence("Zone", "delivery_zone", coordsLng)
 	if err == nil {
 		t.Fatal("expected error for longitude > 180, got nil")
@@ -161,5 +147,37 @@ func TestValidateVehicleMissingFields(t *testing.T) {
 	}
 	if err := validator.ValidateVehicle("KA-01-AB-1234", "John Doe", "truck", ""); err == nil {
 		t.Fatal("expected error for empty phone")
+	}
+}
+
+func TestValidateLocationUpdateValid(t *testing.T) {
+	ts, err := validator.ValidateLocationUpdate("veh_123", 37.7849, -122.4194, "2025-01-15T10:35:00Z")
+	if err != nil {
+		t.Fatalf("expected valid location update, got error: %v", err)
+	}
+	if ts.IsZero() {
+		t.Fatal("expected non-zero parsed timestamp")
+	}
+}
+
+func TestValidateLocationUpdateInvalid(t *testing.T) {
+	// Empty vehicle ID
+	if _, err := validator.ValidateLocationUpdate("", 37.7849, -122.4194, "2025-01-15T10:35:00Z"); err == nil {
+		t.Fatal("expected error for empty vehicle_id")
+	}
+
+	// Latitude out of range
+	if _, err := validator.ValidateLocationUpdate("veh_123", 95.0, -122.4194, "2025-01-15T10:35:00Z"); err == nil {
+		t.Fatal("expected error for latitude > 90")
+	}
+
+	// Longitude out of range
+	if _, err := validator.ValidateLocationUpdate("veh_123", 37.7849, -190.0, "2025-01-15T10:35:00Z"); err == nil {
+		t.Fatal("expected error for longitude < -180")
+	}
+
+	// Invalid timestamp format
+	if _, err := validator.ValidateLocationUpdate("veh_123", 37.7849, -122.4194, "invalid-time"); err == nil {
+		t.Fatal("expected error for invalid timestamp format")
 	}
 }

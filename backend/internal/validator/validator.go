@@ -2,6 +2,7 @@ package validator
 
 import (
 	"strings"
+	"time"
 
 	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/model"
@@ -67,4 +68,27 @@ func ValidateVehicle(vehicleNumber, driverName, vehicleType, phone string) error
 		return apperror.NewValidationError("phone is required and cannot be empty")
 	}
 	return nil
+}
+
+// ValidateLocationUpdate validates the payload for updating a vehicle location
+func ValidateLocationUpdate(vehicleID string, lat, lng float64, timestampStr string) (time.Time, error) {
+	if strings.TrimSpace(vehicleID) == "" {
+		return time.Time{}, apperror.NewValidationError("vehicle_id is required and cannot be empty")
+	}
+	if lat < -90 || lat > 90 {
+		return time.Time{}, apperror.NewValidationError("latitude must be between -90 and 90")
+	}
+	if lng < -180 || lng > 180 {
+		return time.Time{}, apperror.NewValidationError("longitude must be between -180 and 180")
+	}
+	if strings.TrimSpace(timestampStr) == "" {
+		return time.Time{}, apperror.NewValidationError("timestamp is required and cannot be empty")
+	}
+
+	parsedTime, err := time.Parse(time.RFC3339, timestampStr)
+	if err != nil {
+		return time.Time{}, apperror.NewValidationError("timestamp must be a valid ISO 8601 / RFC3339 string (e.g. 2025-01-15T10:35:00Z)")
+	}
+
+	return parsedTime.UTC(), nil
 }

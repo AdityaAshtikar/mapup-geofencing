@@ -47,13 +47,16 @@ func main() {
 	// 4. Initialize Repositories and Services
 	geofenceRepo := repository.NewGeofenceRepository(pool)
 	vehicleRepo := repository.NewVehicleRepository(pool)
+	locationRepo := repository.NewLocationRepository(pool)
 
 	geofenceService := service.NewGeofenceService(geofenceRepo)
 	vehicleService := service.NewVehicleService(vehicleRepo)
+	locationService := service.NewLocationService(locationRepo)
 
 	// Handlers
 	geofenceHandler := handler.NewGeofenceHandler(geofenceService)
 	vehicleHandler := handler.NewVehicleHandler(vehicleService)
+	locationHandler := handler.NewLocationHandler(locationService)
 	healthHandler := handler.NewHealthHandler(pool)
 
 	// 5. Setup Router
@@ -85,6 +88,10 @@ func main() {
 	// Vehicle Endpoints (Milestone 2)
 	r.Post("/vehicles", vehicleHandler.Create)
 	r.Get("/vehicles", vehicleHandler.List)
+
+	// Vehicle Location Tracking Endpoints (Milestone 3)
+	r.Post("/vehicles/location", locationHandler.UpdateLocation)
+	r.Get("/vehicles/location/{vehicle_id}", locationHandler.GetLocation)
 
 	// 6. Start HTTP Server with Graceful Shutdown
 	server := &http.Server{

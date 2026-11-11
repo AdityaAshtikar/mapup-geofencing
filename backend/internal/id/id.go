@@ -23,3 +23,12 @@ func NewVehicleID() string {
 	}
 	return "veh_" + val
 }
+
+// NewViolationID returns a new unique ID with prefix "viol_"
+func NewViolationID() string {
+	val, err := gonanoid.Generate(alphabet, 12)
+	if err != nil {
+		return "viol_fallback"
+	}
+	return "viol_" + val
+}
