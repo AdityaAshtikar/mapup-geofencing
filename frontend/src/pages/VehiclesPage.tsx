@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, useMap } from "react-leaflet";
+import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
+import { SearchableSelect } from "../components/SearchableSelect";
 import type {
   Coordinate,
   Geofence,
@@ -11,6 +12,7 @@ import type {
   RegisterVehicleRequest,
   UpdateVehicleLocationRequest,
   UpdateVehicleLocationResponse,
+  Vehicle,
   VehicleLocationResponse,
 } from "../types/api";
 
@@ -22,6 +24,9 @@ const categoryStyles: Record<GeofenceCategory, { label: string; color: string }>
 };
 
 const vehicleColors = ["#2563eb", "#7c3aed", "#0891b2", "#ea580c", "#16a34a", "#db2777"];
+const vehicleLabel = (vehicle: Vehicle) => `${vehicle.vehicle_number} · ${vehicle.driver_name}`;
+const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${vehicle.driver_name}`;
+const vehicleValue = (vehicle: Vehicle) => vehicle.id;
 
 function localDateTimeValue(date: Date): string {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -45,8 +50,10 @@ function FitVehiclesMap({
   locations: VehicleLocationResponse[];
 }) {
   const map = useMap();
+  const hasFitInitialBounds = useRef(false);
 
   useEffect(() => {
+    if (hasFitInitialBounds.current) return;
     const points: Coordinate[] = [
       ...geofences.flatMap((geofence) => geofence.coordinates),
       ...locations.flatMap((location) => {
@@ -54,22 +61,59 @@ function FitVehiclesMap({
         return point ? [[point.latitude, point.longitude] as Coordinate] : [];
       }),
     ];
-    if (points.length > 0) map.fitBounds(points, { padding: [32, 32], maxZoom: 13 });
+    if (points.length > 0) {
+      hasFitInitialBounds.current = true;
+      map.fitBounds(points, { padding: [32, 32], maxZoom: 13 });
+    }
   }, [geofences, locations, map]);
 
+  return null;
+}
+
+function FocusVehicle({
+  vehicleId,
+  locations,
+}: {
+  vehicleId: string;
+  locations: VehicleLocationResponse[];
+}) {
+  const map = useMap();
+  const selectedLocation = locations.find((location) => location.vehicle_id === vehicleId)?.current_location;
+
+  useEffect(() => {
+    if (selectedLocation) {
+      map.flyTo([selectedLocation.latitude, selectedLocation.longitude], Math.max(map.getZoom(), 15), { duration: 0.45 });
+    }
+  }, [map, selectedLocation?.latitude, selectedLocation?.longitude, vehicleId]);
+
+  return null;
+}
+
+function VehicleMapClickLayer({ onSelectLocation }: { onSelectLocation: (point: Coordinate) => void }) {
+  useMapEvents({
+    click(event) {
+      onSelectLocation([event.latlng.lat, event.latlng.lng]);
+    },
+  });
   return null;
 }
 
 function VehicleMap({
   geofences,
   locations,
+  vehicles,
   selectedVehicleId,
+  selectedCoordinate,
   onSelectVehicle,
+  onSelectLocation,
 }: {
   geofences: Geofence[];
   locations: VehicleLocationResponse[];
+  vehicles: Vehicle[];
   selectedVehicleId: string;
+  selectedCoordinate: Coordinate | null;
   onSelectVehicle: (vehicleId: string) => void;
+  onSelectLocation: (point: Coordinate) => void;
 }) {
   return (
     <div className="relative isolate h-[360px] overflow-hidden rounded-2xl sm:h-[460px]">
@@ -79,10 +123,19 @@ function VehicleMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <FitVehiclesMap geofences={geofences} locations={locations} />
+        <FocusVehicle vehicleId={selectedVehicleId} locations={locations} />
         {geofences.map((geofence) => {
           const color = categoryStyles[geofence.category]?.color ?? "#64748b";
           return (
             <Polygon
+              bubblingMouseEvents={false}
+              eventHandlers={{
+                click: (event) => {
+                  event.originalEvent.stopPropagation();
+                  const point: Coordinate = [event.latlng.lat, event.latlng.lng];
+                  onSelectLocation(point);
+                },
+              }}
               key={geofence.id}
               positions={geofence.coordinates}
               pathOptions={{ color, fillColor: color, fillOpacity: 0.12, weight: 2 }}
@@ -91,6 +144,12 @@ function VehicleMap({
                 <strong>{geofence.name}</strong>
                 <br />
                 {categoryStyles[geofence.category]?.label ?? geofence.category}
+                {selectedCoordinate && (
+                  <div className="map-popup-coordinates">
+                    <br />Latitude: {selectedCoordinate[0].toFixed(6)}
+                    <br />Longitude: {selectedCoordinate[1].toFixed(6)}
+                  </div>
+                )}
               </Popup>
             </Polygon>
           );
@@ -100,10 +159,17 @@ function VehicleMap({
           const isSelected = location.vehicle_id === selectedVehicleId;
           const color = vehicleColors[index % vehicleColors.length];
           const position: Coordinate = [location.current_location.latitude, location.current_location.longitude];
+          const vehicle = vehicles.find((item) => item.id === location.vehicle_id);
           return (
             <CircleMarker
+              bubblingMouseEvents={false}
               center={position}
-              eventHandlers={{ click: () => onSelectVehicle(location.vehicle_id) }}
+              eventHandlers={{
+                click: (event) => {
+                  event.originalEvent.stopPropagation();
+                  onSelectVehicle(location.vehicle_id);
+                },
+              }}
               key={location.vehicle_id}
               pathOptions={{ color: "white", weight: isSelected ? 3 : 2, fillColor: color, fillOpacity: 1 }}
               radius={isSelected ? 10 : 8}
@@ -111,7 +177,11 @@ function VehicleMap({
               <Popup>
                 <strong>{location.vehicle_number}</strong>
                 <br />
-                {location.current_location.latitude.toFixed(5)}, {location.current_location.longitude.toFixed(5)}
+                {vehicle?.driver_name ?? "Driver information unavailable"}
+                <div className="map-popup-coordinates">
+                  <br />Latitude: {location.current_location.latitude.toFixed(6)}
+                  <br />Longitude: {location.current_location.longitude.toFixed(6)}
+                </div>
                 <br />
                 {location.current_geofences.length === 0
                   ? "Outside all geofences"
@@ -120,6 +190,22 @@ function VehicleMap({
             </CircleMarker>
           );
         })}
+        {selectedCoordinate && (
+          <CircleMarker
+            bubblingMouseEvents={false}
+            center={selectedCoordinate}
+            eventHandlers={{ click: (event) => event.originalEvent.stopPropagation() }}
+            pathOptions={{ color: "white", weight: 2, fillColor: "#0f172a", fillOpacity: 1 }}
+            radius={6}
+          >
+            <Tooltip className="map-coordinate-tooltip" direction="top" permanent>
+              Latitude: {selectedCoordinate[0].toFixed(6)}
+              <br />
+              Longitude: {selectedCoordinate[1].toFixed(6)}
+            </Tooltip>
+          </CircleMarker>
+        )}
+        <VehicleMapClickLayer onSelectLocation={onSelectLocation} />
       </MapContainer>
       <div className="pointer-events-none absolute left-3 top-3 z-[500] rounded-xl border border-white/80 bg-white/95 px-3 py-2 text-xs font-medium text-slate-700 shadow-md backdrop-blur">
         Vehicle points are latitude, longitude
@@ -160,7 +246,7 @@ export function VehiclesPage() {
   const [driverName, setDriverName] = useState("");
   const [vehicleType, setVehicleType] = useState("");
   const [phone, setPhone] = useState("");
-  const [selectedVehicleId, setSelectedVehicleId] = useState("");
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
   const [timestamp, setTimestamp] = useState(() => localDateTimeValue(new Date()));
@@ -174,7 +260,7 @@ export function VehiclesPage() {
     queryFn: () => api.listVehicles(),
   });
   const vehicles = vehiclesQuery.data?.vehicles ?? [];
-  const effectiveSelectedId = selectedVehicleId || vehicles[0]?.id || "";
+  const effectiveSelectedId = selectedVehicleId ?? vehicles[0]?.id ?? "";
   const geofencesQuery = useQuery({
     queryKey: ["geofences", ""],
     queryFn: () => api.listGeofences(),
@@ -191,6 +277,18 @@ export function VehiclesPage() {
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === effectiveSelectedId);
   const selectedLocationQuery = locationQueries[vehicles.findIndex((vehicle) => vehicle.id === effectiveSelectedId)];
   const selectedLocation = selectedLocationQuery?.data;
+  const parsedLatitude = Number(latitude);
+  const parsedLongitude = Number(longitude);
+  const selectedCoordinate: Coordinate | null = latitude.trim() !== ""
+    && longitude.trim() !== ""
+    && Number.isFinite(parsedLatitude)
+    && parsedLatitude >= -90
+    && parsedLatitude <= 90
+    && Number.isFinite(parsedLongitude)
+    && parsedLongitude >= -180
+    && parsedLongitude <= 180
+    ? [parsedLatitude, parsedLongitude]
+    : null;
 
   const registerVehicle = useMutation({
     mutationFn: (request: RegisterVehicleRequest) => api.registerVehicle(request),
@@ -289,6 +387,13 @@ export function VehiclesPage() {
     setLocationError("");
   }
 
+  function selectMapLocation(point: Coordinate) {
+    setLatitude(String(point[0]));
+    setLongitude(String(point[1]));
+    setLocationError("");
+    setLocationUpdate(null);
+  }
+
   return (
     <div className="space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -342,15 +447,18 @@ export function VehiclesPage() {
           <form className="mt-5 grid gap-4 sm:grid-cols-2" noValidate onSubmit={submitLocation}>
             <label className="sm:col-span-2">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Vehicle</span>
-              <select
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              <SearchableSelect
                 disabled={vehicles.length === 0 || updateLocation.isPending}
-                onChange={(event) => { setSelectedVehicleId(event.target.value); setLocationUpdate(null); setLocationError(""); }}
+                emptyMessage="No vehicles match that number or driver name."
+                getLabel={vehicleLabel}
+                getSearchText={vehicleSearchText}
+                getValue={vehicleValue}
+                label="Vehicle for location update"
+                onChange={(id) => { setSelectedVehicleId(id); setLocationUpdate(null); setLocationError(""); }}
+                options={vehicles}
+                placeholder={vehicles.length ? "Search vehicles…" : "No vehicles registered"}
                 value={effectiveSelectedId}
-              >
-                {vehicles.length === 0 && <option value="">No vehicles registered</option>}
-                {vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.vehicle_number} · {vehicle.driver_name}</option>)}
-              </select>
+              />
             </label>
             <Field label="Latitude" value={latitude} onChange={setLatitude} placeholder="37.7749" type="number" inputMode="decimal" min={-90} max={90} step="any" />
             <Field label="Longitude" value={longitude} onChange={setLongitude} placeholder="-122.4194" type="number" inputMode="decimal" min={-180} max={180} step="any" />
@@ -416,9 +524,17 @@ export function VehiclesPage() {
         <VehicleMap
           geofences={geofences}
           locations={vehicleLocations}
+          vehicles={vehicles}
           onSelectVehicle={setSelectedVehicleId}
+          onSelectLocation={selectMapLocation}
+          selectedCoordinate={selectedCoordinate}
           selectedVehicleId={effectiveSelectedId}
         />
+        {selectedVehicle && selectedLocationQuery?.isSuccess && !selectedLocation?.current_location && (
+          <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="status">
+            {selectedVehicle.vehicle_number} has no saved location yet, so the map cannot focus on a vehicle position. Click the map to choose a location.
+          </p>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-1 pt-3 text-xs text-slate-500">
           <span>Vehicle points and geofence coordinates use latitude, longitude order.</span>
           <span>© OpenStreetMap contributors</span>

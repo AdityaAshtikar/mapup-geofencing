@@ -3,7 +3,9 @@ import type { FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { API_BASE_URL, api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
+import { SearchableSelect } from "../components/SearchableSelect";
 import type { AlertEvent, AlertEventType, AlertRule, ConfigureAlertRequest, GeofenceCategory } from "../types/api";
+import type { Geofence, Vehicle } from "../types/api";
 
 const eventTypes: { value: AlertEventType; label: string; description: string }[] = [
   { value: "entry", label: "Entry", description: "When a vehicle enters the geofence" },
@@ -17,6 +19,14 @@ const categoryNames: Record<GeofenceCategory, string> = {
   toll_zone: "Toll zone",
   customer_area: "Customer area",
 };
+
+const geofenceLabel = (geofence: Geofence) => geofence.name;
+const geofenceOptionLabel = (geofence: Geofence) => `${geofence.name} · ${categoryNames[geofence.category]}`;
+const geofenceSearchText = (geofence: Geofence) => `${geofence.name} ${geofence.category} ${categoryNames[geofence.category]}`;
+const geofenceValue = (geofence: Geofence) => geofence.id;
+const vehicleLabel = (vehicle: Vehicle) => `${vehicle.vehicle_number} · ${vehicle.driver_name}`;
+const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${vehicle.driver_name}`;
+const vehicleValue = (vehicle: Vehicle) => vehicle.id;
 
 type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
@@ -281,18 +291,35 @@ export function AlertsPage() {
           <form className="mt-5 space-y-4" onSubmit={submitConfiguration}>
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Geofence <span className="text-rose-600">*</span></span>
-              <select className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" disabled={geofencesQuery.isPending || geofencesQuery.isError || geofences.length === 0 || configureAlert.isPending} onChange={(event) => setFormGeofenceId(event.target.value)} value={formGeofenceId}>
-                <option value="">Select a geofence</option>
-                {geofences.map((geofence) => <option key={geofence.id} value={geofence.id}>{geofence.name} · {categoryNames[geofence.category]}</option>)}
-              </select>
+              <SearchableSelect
+                disabled={geofencesQuery.isPending || geofencesQuery.isError || geofences.length === 0 || configureAlert.isPending}
+                emptyMessage="No geofences match that name or category."
+                getLabel={geofenceOptionLabel}
+                getSearchText={geofenceSearchText}
+                getValue={geofenceValue}
+                label="Geofence"
+                onChange={setFormGeofenceId}
+                options={geofences}
+                placeholder="Search geofences…"
+                value={formGeofenceId}
+              />
               {geofencesQuery.isSuccess && geofences.length === 0 && <span className="mt-1 block text-[11px] text-slate-500">Create a geofence before configuring an alert.</span>}
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Vehicle <span className="font-normal text-slate-400">(optional)</span></span>
-              <select className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" disabled={vehiclesQuery.isPending || vehiclesQuery.isError || configureAlert.isPending} onChange={(event) => setFormVehicleId(event.target.value)} value={formVehicleId}>
-                <option value="">All vehicles</option>
-                {vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.vehicle_number} · {vehicle.driver_name}</option>)}
-              </select>
+              <SearchableSelect
+                disabled={vehiclesQuery.isPending || vehiclesQuery.isError || configureAlert.isPending}
+                emptyMessage="No vehicles match that number or driver name."
+                emptySelectionLabel="All vehicles"
+                getLabel={vehicleLabel}
+                getSearchText={vehicleSearchText}
+                getValue={vehicleValue}
+                label="Vehicle"
+                onChange={setFormVehicleId}
+                options={vehicles}
+                placeholder="Search vehicles…"
+                value={formVehicleId}
+              />
             </label>
             <fieldset>
               <legend className="mb-2 text-xs font-semibold text-slate-700">Event type <span className="text-rose-600">*</span></legend>
@@ -330,17 +357,11 @@ export function AlertsPage() {
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <label>
               <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Geofence</span>
-              <select className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800 outline-none focus:border-blue-500" onChange={(event) => setGeofenceId(event.target.value)} value={geofenceId}>
-                <option value="">All geofences</option>
-                {geofences.map((geofence) => <option key={geofence.id} value={geofence.id}>{geofence.name}</option>)}
-              </select>
+              <SearchableSelect compact emptyMessage="No geofences match that name or category." emptySelectionLabel="All geofences" getLabel={geofenceLabel} getSearchText={geofenceSearchText} getValue={geofenceValue} label="Filter geofences" onChange={setGeofenceId} options={geofences} placeholder="Search geofences…" value={geofenceId} />
             </label>
             <label>
               <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Vehicle</span>
-              <select className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800 outline-none focus:border-blue-500" onChange={(event) => setVehicleId(event.target.value)} value={vehicleId}>
-                <option value="">All vehicles</option>
-                {vehicles.map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.vehicle_number}</option>)}
-              </select>
+              <SearchableSelect compact emptyMessage="No vehicles match that number or driver name." emptySelectionLabel="All vehicles" getLabel={vehicleLabel} getSearchText={vehicleSearchText} getValue={vehicleValue} label="Filter vehicles" onChange={setVehicleId} options={vehicles} placeholder="Search vehicles…" value={vehicleId} />
             </label>
           </div>
           <div className="mt-4">

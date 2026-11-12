@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleMarker, MapContainer, Polygon, Polyline, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { CircleMarker, MapContainer, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
 import type { Coordinate, CreateGeofenceRequest, Geofence, GeofenceCategory } from "../types/api";
@@ -41,10 +41,20 @@ function validatePolygon(points: Coordinate[]): string | null {
   return null;
 }
 
-function MapClickLayer({ disabled, onAdd }: { disabled: boolean; onAdd: (point: Coordinate) => void }) {
+function MapClickLayer({
+  disabled,
+  onAdd,
+  onCoordinate,
+}: {
+  disabled: boolean;
+  onAdd: (point: Coordinate) => void;
+  onCoordinate: (point: Coordinate) => void;
+}) {
   useMapEvents({
     click(event) {
-      if (!disabled) onAdd([event.latlng.lat, event.latlng.lng]);
+      const point: Coordinate = [event.latlng.lat, event.latlng.lng];
+      onCoordinate(point);
+      if (!disabled) onAdd(point);
     },
   });
   return null;
@@ -59,16 +69,32 @@ function FitGeofences({ geofences }: { geofences: Geofence[] }) {
   return null;
 }
 
+function FocusGeofence({ geofence }: { geofence?: Geofence }) {
+  const map = useMap();
+  useEffect(() => {
+    if (geofence) map.fitBounds(geofence.coordinates, { padding: [40, 40], maxZoom: 15 });
+  }, [geofence, map]);
+  return null;
+}
+
 function GeofenceMap({
   geofences,
   draft,
   finished,
+  selectedGeofenceId,
+  selectedCoordinate,
   onAdd,
+  onCoordinate,
+  onSelectGeofence,
 }: {
   geofences: Geofence[];
   draft: Coordinate[];
   finished: boolean;
+  selectedGeofenceId: string;
+  selectedCoordinate: Coordinate | null;
   onAdd: (point: Coordinate) => void;
+  onCoordinate: (point: Coordinate) => void;
+  onSelectGeofence: (id: string) => void;
 }) {
   const draftPolygon = draft.length >= 3 ? closePolygon(draft) : [];
 
@@ -80,14 +106,36 @@ function GeofenceMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <FitGeofences geofences={geofences} />
+        <FocusGeofence geofence={geofences.find((geofence) => geofence.id === selectedGeofenceId)} />
         {geofences.map((geofence, index) => {
           const color = categories.find((option) => option.value === geofence.category)?.color ?? fallbackColors[index % fallbackColors.length];
+          const selected = geofence.id === selectedGeofenceId;
           return (
             <Polygon
+              bubblingMouseEvents={false}
+              eventHandlers={{
+                click: (event) => {
+                  event.originalEvent.stopPropagation();
+                  onSelectGeofence(geofence.id);
+                  onCoordinate([event.latlng.lat, event.latlng.lng]);
+                },
+              }}
               key={geofence.id}
               positions={geofence.coordinates}
-              pathOptions={{ color, fillColor: color, fillOpacity: 0.16, weight: 2 }}
-            />
+              pathOptions={{ color: selected ? "#1d4ed8" : color, fillColor: color, fillOpacity: selected ? 0.3 : 0.16, weight: selected ? 4 : 2 }}
+            >
+              <Popup maxWidth={240}>
+                <strong>{geofence.name}</strong>
+                <br />
+                {categoryLabel(geofence.category)}
+                {selectedCoordinate && (
+                  <div className="map-popup-coordinates">
+                    <br />Latitude: {selectedCoordinate[0].toFixed(6)}
+                    <br />Longitude: {selectedCoordinate[1].toFixed(6)}
+                  </div>
+                )}
+              </Popup>
+            </Polygon>
           );
         })}
         {draft.length >= 2 && <Polyline positions={draft} pathOptions={{ color: "#1d4ed8", dashArray: "6 6", weight: 3 }} />}
@@ -100,7 +148,22 @@ function GeofenceMap({
             pathOptions={{ color: "white", weight: 2, fillColor: "#1d4ed8", fillOpacity: 1 }}
           />
         ))}
-        <MapClickLayer disabled={finished} onAdd={onAdd} />
+        {selectedCoordinate && (
+          <CircleMarker
+            bubblingMouseEvents={false}
+            center={selectedCoordinate}
+            eventHandlers={{ click: (event) => event.originalEvent.stopPropagation() }}
+            pathOptions={{ color: "white", weight: 2, fillColor: "#0f172a", fillOpacity: 1 }}
+            radius={6}
+          >
+            <Tooltip className="map-coordinate-tooltip" direction="top" permanent>
+              Latitude: {selectedCoordinate[0].toFixed(6)}
+              <br />
+              Longitude: {selectedCoordinate[1].toFixed(6)}
+            </Tooltip>
+          </CircleMarker>
+        )}
+        <MapClickLayer disabled={finished} onAdd={onAdd} onCoordinate={onCoordinate} />
       </MapContainer>
       <div className="pointer-events-none absolute left-3 top-3 z-[500] rounded-xl border border-white/80 bg-white/95 px-3 py-2 text-xs font-medium text-slate-700 shadow-md backdrop-blur">
         {finished ? "Polygon closed · undo or reset to edit" : "Click the map to add polygon points"}
@@ -116,6 +179,8 @@ export function GeofencesPage() {
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState<GeofenceCategory | "">("");
   const [points, setPoints] = useState<Coordinate[]>([]);
+  const [selectedGeofenceId, setSelectedGeofenceId] = useState("");
+  const [selectedCoordinate, setSelectedCoordinate] = useState<Coordinate | null>(null);
   const [finished, setFinished] = useState(false);
   const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
@@ -125,6 +190,12 @@ export function GeofencesPage() {
     queryFn: () => api.listGeofences(categoryFilter || undefined),
   });
   const geofences = geofencesQuery.data?.geofences ?? [];
+
+  useEffect(() => {
+    if (selectedGeofenceId && !geofences.some((geofence) => geofence.id === selectedGeofenceId)) {
+      setSelectedGeofenceId("");
+    }
+  }, [geofences, selectedGeofenceId]);
 
   const createGeofence = useMutation({
     mutationFn: (request: CreateGeofenceRequest) => api.createGeofence(request),
@@ -222,7 +293,16 @@ export function GeofencesPage() {
                 <span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> New boundary
               </div>
             </div>
-            <GeofenceMap geofences={geofences} draft={points} finished={finished} onAdd={addPoint} />
+            <GeofenceMap
+              geofences={geofences}
+              draft={points}
+              finished={finished}
+              onAdd={addPoint}
+              onCoordinate={setSelectedCoordinate}
+              onSelectGeofence={(id) => setSelectedGeofenceId(id)}
+              selectedCoordinate={selectedCoordinate}
+              selectedGeofenceId={selectedGeofenceId}
+            />
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-1 pt-3 text-xs text-slate-500">
               <span>Map coordinates are captured as latitude, longitude.</span>
               <span>© OpenStreetMap contributors</span>
@@ -268,16 +348,23 @@ export function GeofencesPage() {
                   {geofences.map((geofence, index) => {
                     const color = categories.find((option) => option.value === geofence.category)?.color ?? fallbackColors[index % fallbackColors.length];
                     return (
-                      <li className="flex items-start gap-3 py-3 first:pt-0 last:pb-0" key={geofence.id}>
-                        <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="truncate text-sm font-semibold text-slate-900">{geofence.name}</p>
-                            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">{categoryLabel(geofence.category)}</span>
+                      <li className="py-1 first:pt-0 last:pb-0" key={geofence.id}>
+                        <button
+                          aria-pressed={selectedGeofenceId === geofence.id}
+                          className={"flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left transition " + (selectedGeofenceId === geofence.id ? "bg-blue-50 ring-1 ring-blue-200" : "hover:bg-slate-50")}
+                          onClick={() => setSelectedGeofenceId(geofence.id)}
+                          type="button"
+                        >
+                          <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="truncate text-sm font-semibold text-slate-900">{geofence.name}</p>
+                              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">{categoryLabel(geofence.category)}</span>
+                            </div>
+                            <p className="mt-1 truncate text-xs text-slate-500">{geofence.description || "No description"}</p>
+                            <p className="mt-1 text-[10px] text-slate-400">{geofence.coordinates.length - 1} polygon vertices · {geofence.id}</p>
                           </div>
-                          <p className="mt-1 truncate text-xs text-slate-500">{geofence.description || "No description"}</p>
-                          <p className="mt-1 text-[10px] text-slate-400">{geofence.coordinates.length - 1} polygon vertices · {geofence.id}</p>
-                        </div>
+                        </button>
                       </li>
                     );
                   })}

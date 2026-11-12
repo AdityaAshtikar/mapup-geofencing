@@ -3,12 +3,26 @@ import type { FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
-import type { Violation, ViolationHistoryParams } from "../types/api";
+import { SearchableSelect } from "../components/SearchableSelect";
+import type { Geofence, GeofenceCategory, Vehicle, Violation, ViolationHistoryParams } from "../types/api";
 
 const PAGE_SIZE = 50;
 const MAX_RESULTS = 500;
 
 type HistoryFilters = Omit<ViolationHistoryParams, "limit">;
+
+const categoryLabels: Record<GeofenceCategory, string> = {
+  delivery_zone: "Delivery zone",
+  restricted_zone: "Restricted zone",
+  toll_zone: "Toll zone",
+  customer_area: "Customer area",
+};
+const vehicleLabel = (vehicle: Vehicle) => `${vehicle.vehicle_number} · ${vehicle.driver_name}`;
+const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${vehicle.driver_name}`;
+const vehicleValue = (vehicle: Vehicle) => vehicle.id;
+const geofenceLabel = (geofence: Geofence) => geofence.name;
+const geofenceSearchText = (geofence: Geofence) => `${geofence.name} ${geofence.category} ${categoryLabels[geofence.category]}`;
+const geofenceValue = (geofence: Geofence) => geofence.id;
 
 function formatDate(value: string): string {
   const parsed = new Date(value);
@@ -133,18 +147,12 @@ export function ViolationHistoryPage() {
         <form className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" onSubmit={applyFilters}>
           <label>
             <span className="mb-1.5 block text-xs font-semibold text-slate-700">Vehicle</span>
-            <select className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" onChange={(event) => setVehicleInput(event.target.value)} value={vehicleInput}>
-              <option value="">All vehicles</option>
-              {(vehiclesQuery.data?.vehicles ?? []).map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{vehicle.vehicle_number}</option>)}
-            </select>
+            <SearchableSelect emptyMessage="No vehicles match that number or driver name." emptySelectionLabel="All vehicles" getLabel={vehicleLabel} getSearchText={vehicleSearchText} getValue={vehicleValue} label="Filter by vehicle" onChange={setVehicleInput} options={vehiclesQuery.data?.vehicles ?? []} placeholder="Search vehicles…" value={vehicleInput} />
             {vehiclesQuery.isError && <span className="mt-1 block text-[10px] text-rose-700">Vehicle options could not be loaded.</span>}
           </label>
           <label>
             <span className="mb-1.5 block text-xs font-semibold text-slate-700">Geofence</span>
-            <select className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" onChange={(event) => setGeofenceInput(event.target.value)} value={geofenceInput}>
-              <option value="">All geofences</option>
-              {(geofencesQuery.data?.geofences ?? []).map((geofence) => <option key={geofence.id} value={geofence.id}>{geofence.name}</option>)}
-            </select>
+            <SearchableSelect emptyMessage="No geofences match that name or category." emptySelectionLabel="All geofences" getLabel={geofenceLabel} getSearchText={geofenceSearchText} getValue={geofenceValue} label="Filter by geofence" onChange={setGeofenceInput} options={geofencesQuery.data?.geofences ?? []} placeholder="Search geofences…" value={geofenceInput} />
             {geofencesQuery.isError && <span className="mt-1 block text-[10px] text-rose-700">Geofence options could not be loaded.</span>}
           </label>
           <label>

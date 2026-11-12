@@ -35,3 +35,18 @@ a {
   color: #0f172a;
   background: #bae6fd;
 }
+
+.map-coordinate-tooltip {
+  max-width: min(220px, calc(100vw - 64px));
+  white-space: normal;
+  line-height: 1.45;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-popup-coordinates {
+  max-width: min(220px, calc(100vw - 64px));
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
