@@ -24,6 +24,7 @@ type UpdateLocationOutput struct {
 	VehicleID        string                        `json:"vehicle_id"`
 	LocationUpdated  bool                          `json:"location_updated"`
 	CurrentGeofences []model.CurrentGeofenceStatus `json:"current_geofences"`
+	Violations       []model.Violation             `json:"-"`
 }
 
 // CurrentLocationInfo represents current coordinates and timestamp in GET /vehicles/location/{id}
@@ -64,7 +65,7 @@ func (s *locationService) UpdateLocation(ctx context.Context, input UpdateLocati
 		return nil, err
 	}
 
-	currentGeos, _, err := s.repo.UpdateLocation(ctx, vID, input.Latitude, input.Longitude, recordedAt)
+	currentGeos, violations, err := s.repo.UpdateLocation(ctx, vID, input.Latitude, input.Longitude, recordedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +78,7 @@ func (s *locationService) UpdateLocation(ctx context.Context, input UpdateLocati
 		VehicleID:        vID,
 		LocationUpdated:  true,
 		CurrentGeofences: currentGeos,
+		Violations:       violations,
 	}, nil
 }
 

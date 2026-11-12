@@ -3,6 +3,7 @@ package repository_test
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,9 +17,18 @@ import (
 )
 
 func setupTestDB(t *testing.T) *pgxpool.Pool {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := os.Getenv("TEST_DATABASE_URL")
 	if dbURL == "" {
-		dbURL = "postgres://postgres:postgres@localhost:5432/geofencing?sslmode=disable"
+		t.Skip("SKIP: TestLocationIntegration requires TEST_DATABASE_URL pointing to a dedicated PostgreSQL/PostGIS test database (database name must end in _test)")
+		return nil
+	}
+
+	poolConfig, err := pgxpool.ParseConfig(dbURL)
+	if err != nil {
+		t.Fatalf("invalid TEST_DATABASE_URL: %v", err)
+	}
+	if !strings.HasSuffix(poolConfig.ConnConfig.Database, "_test") {
+		t.Fatalf("unsafe TEST_DATABASE_URL database name %q: dedicated integration test databases must end in _test", poolConfig.ConnConfig.Database)
 	}
 
 	cfg := &config.Config{
@@ -34,8 +44,13 @@ func setupTestDB(t *testing.T) *pgxpool.Pool {
 
 	pool, err := db.NewPool(ctx, cfg)
 	if err != nil {
-		t.Skipf("Skipping integration test: cannot connect to Postgres at %s: %v", dbURL, err)
+		t.Fatalf("TEST_DATABASE_URL is configured but the PostgreSQL/PostGIS test database is unavailable: %v", err)
 		return nil
+	}
+
+	if err := db.RunMigrations(ctx, pool); err != nil {
+		pool.Close()
+		t.Fatalf("integration test database migrations failed: %v", err)
 	}
 
 	return pool
@@ -46,15 +61,31 @@ func TestLocationIntegration(t *testing.T) {
 	if pool == nil {
 		return
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	ctx := context.Background()
 	locRepo := repository.NewLocationRepository(pool)
 	geoRepo := repository.NewGeofenceRepository(pool)
 	vehRepo := repository.NewVehicleRepository(pool)
 
-	// 1. Create a test vehicle
 	testVehID := id.NewVehicleID()
+	geoAID := id.NewGeofenceID()
+	geoBID := id.NewGeofenceID()
+	zoneAName := "Integration Zone A " + geoAID
+	zoneBName := "Integration Zone B " + geoBID
+	// Register cleanup before creating fixtures so partial setup failures are safe.
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM vehicles WHERE id = $1", testVehID); err != nil {
+			t.Errorf("failed to clean up integration vehicle: %v", err)
+		}
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM geofences WHERE id = ANY($1)", []string{geoAID, geoBID}); err != nil {
+			t.Errorf("failed to clean up integration geofences: %v", err)
+		}
+	})
+
+	// 1. Create a test vehicle
 	veh := &model.Vehicle{
 		ID:            testVehID,
 		VehicleNumber: "TEST-INT-" + testVehID,
@@ -71,9 +102,9 @@ func TestLocationIntegration(t *testing.T) {
 	// 2. Create two overlapping test geofences: Zone A and Zone B
 	// Zone A: [10.0, 10.0] to [12.0, 12.0]
 	geoA := &model.Geofence{
-		ID:          id.NewGeofenceID(),
-		Name:        "Integration Zone A",
-		Description: "Zone A for integration testing",
+		ID:          geoAID,
+		Name:        zoneAName,
+		Description: "Zone A for integration testing " + geoAID,
 		Category:    model.CategoryDeliveryZone,
 		Coordinates: [][]float64{
 			{10.0, 10.0},
@@ -90,9 +121,9 @@ func TestLocationIntegration(t *testing.T) {
 
 	// Zone B: [11.0, 11.0] to [13.0, 13.0] (overlaps with Zone A between [11.0, 11.0] and [12.0, 12.0])
 	geoB := &model.Geofence{
-		ID:          id.NewGeofenceID(),
-		Name:        "Integration Zone B",
-		Description: "Zone B overlapping Zone A",
+		ID:          geoBID,
+		Name:        zoneBName,
+		Description: "Zone B overlapping Zone A " + geoBID,
 		Category:    model.CategoryRestrictedZone,
 		Coordinates: [][]float64{
 			{11.0, 11.0},
@@ -228,31 +259,87 @@ func TestLocationIntegration(t *testing.T) {
 	var wg sync.WaitGroup
 	concurrentCount := 8
 	errorsChan := make(chan error, concurrentCount)
+	violationsChan := make(chan model.Violation, concurrentCount*2)
+	resultsChan := make(chan []model.CurrentGeofenceStatus, concurrentCount)
+	concurrentStart := time.Date(2025, 1, 15, 11, 0, 0, 0, time.UTC)
+	concurrentEnd := concurrentStart.Add(time.Duration(concurrentCount-1) * time.Minute)
 
 	for i := 0; i < concurrentCount; i++ {
 		wg.Add(1)
 		go func(offset int) {
 			defer wg.Done()
-			updateTime := time.Date(2025, 1, 15, 11, offset, 0, 0, time.UTC)
-			_, _, err := locRepo.UpdateLocation(ctx, testVehID, 10.5, 10.5, updateTime)
+			updateTime := concurrentStart.Add(time.Duration(offset) * time.Minute)
+			currentGeos, violations, err := locRepo.UpdateLocation(ctx, testVehID, 10.5, 10.5, updateTime)
 			if err != nil {
 				errorsChan <- err
+				return
+			}
+			resultsChan <- currentGeos
+			for _, violation := range violations {
+				violationsChan <- violation
 			}
 		}(i)
 	}
 	wg.Wait()
 	close(errorsChan)
+	close(violationsChan)
+	close(resultsChan)
 
 	for err := range errorsChan {
 		t.Fatalf("concurrent UpdateLocation failed: %v", err)
 	}
 
-	// Total locations should now be 5 + 8 = 13
-	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM vehicle_locations WHERE vehicle_id = $1", testVehID).Scan(&locationCount)
-	if err != nil {
-		t.Fatalf("failed to count vehicle_locations after concurrent test: %v", err)
+	var concurrentEntryEvents int
+	for violation := range violationsChan {
+		if violation.EventType == model.EventTypeEntry && violation.GeofenceID == geoA.ID {
+			concurrentEntryEvents++
+		}
 	}
-	if locationCount != 13 {
-		t.Fatalf("expected 13 total location records, got %d", locationCount)
+	if concurrentEntryEvents != 1 {
+		t.Fatalf("expected exactly 1 concurrent entry violation for Zone A, got %d", concurrentEntryEvents)
+	}
+
+	var persistedEntryEvents int
+	err = pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM violations
+		WHERE vehicle_id = $1 AND geofence_id = $2 AND event_type = $3
+	`, testVehID, geoA.ID, model.EventTypeEntry).Scan(&persistedEntryEvents)
+	if err != nil {
+		t.Fatalf("failed to count persisted concurrent entry violations: %v", err)
+	}
+	if persistedEntryEvents != 1 {
+		t.Fatalf("expected exactly 1 persisted entry violation for Zone A, got %d", persistedEntryEvents)
+	}
+	completedUpdates := 0
+	for currentGeos := range resultsChan {
+		completedUpdates++
+		if len(currentGeos) != 1 || currentGeos[0].GeofenceID != geoA.ID {
+			t.Fatalf("expected each concurrent update to finish inside Zone A only, got %+v", currentGeos)
+		}
+	}
+	if completedUpdates != concurrentCount {
+		t.Fatalf("expected %d successful concurrent updates, got %d", concurrentCount, completedUpdates)
+	}
+	_, latestLocation, finalGeos, err := locRepo.GetVehicleLocation(ctx, testVehID)
+	if err != nil {
+		t.Fatalf("failed to check final location state after concurrent updates: %v", err)
+	}
+	if latestLocation == nil || latestLocation.Latitude != 10.5 || latestLocation.Longitude != 10.5 {
+		t.Fatalf("expected final location at (10.5, 10.5), got %+v", latestLocation)
+	}
+	if len(finalGeos) != 1 || finalGeos[0].GeofenceID != geoA.ID {
+		t.Fatalf("expected final membership in Zone A only, got %+v", finalGeos)
+	}
+
+	// Confirm all eight records from this concurrent batch were persisted.
+	err = pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM vehicle_locations
+		WHERE vehicle_id = $1 AND recorded_at >= $2 AND recorded_at <= $3
+	`, testVehID, concurrentStart, concurrentEnd).Scan(&locationCount)
+	if err != nil {
+		t.Fatalf("failed to count concurrent vehicle location records: %v", err)
+	}
+	if locationCount != concurrentCount {
+		t.Fatalf("expected %d concurrent location records, got %d", concurrentCount, locationCount)
 	}
 }

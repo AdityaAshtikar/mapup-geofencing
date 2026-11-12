@@ -85,6 +85,9 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 		currentGeos = append(currentGeos, cg)
 		currentMap[cg.ID] = cg
 	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("error during covering geofence iteration: %w", err)
+	}
 	rows.Close()
 
 	// 4. Retrieve vehicle's previous geofence state
@@ -102,6 +105,9 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 			return nil, nil, fmt.Errorf("failed to scan previous state: %w", err)
 		}
 		previousMap[gid] = enteredAt
+	}
+	if err := stateRows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("error during previous state iteration: %w", err)
 	}
 	stateRows.Close()
 
