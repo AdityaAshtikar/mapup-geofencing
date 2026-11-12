@@ -3,6 +3,7 @@ import { AppShell } from "./components/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GeofencesPage } from "./pages/GeofencesPage";
 import { VehiclesPage } from "./pages/VehiclesPage";
+import { AlertsPage } from "./pages/AlertsPage";
 import { SectionPlaceholderPage } from "./pages/SectionPlaceholderPage";
 
 export function App() {
@@ -13,7 +14,7 @@ export function App() {
         <Route path="dashboard" element={<DashboardPage />} />
         <Route path="geofences" element={<GeofencesPage />} />
         <Route path="vehicles" element={<VehiclesPage />} />
-        <Route path="alerts" element={<SectionPlaceholderPage />} />
+        <Route path="alerts" element={<AlertsPage />} />
         <Route path="violations/history" element={<SectionPlaceholderPage />} />
         <Route path="*" element={<Navigate replace to="/dashboard" />} />
       </Route>
