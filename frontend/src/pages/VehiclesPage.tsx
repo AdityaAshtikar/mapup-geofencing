@@ -5,7 +5,8 @@ import { CircleMarker, MapContainer, Polygon, Polyline, Popup, TileLayer, Toolti
 import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
 import { SearchableSelect } from "../components/SearchableSelect";
-import { resetLocationFormOnVehicleSwitch } from "../lib/vehicleLocationForm.mjs";
+import { isFutureLocationTimestamp, resetLocationFormOnVehicleSwitch } from "../lib/vehicleLocationForm.mjs";
+import { handleVehicleLocationSyncMessage } from "../lib/vehicleLocationSync.mjs";
 import type {
   Coordinate,
   Geofence,
@@ -30,9 +31,10 @@ const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${veh
 const vehicleValue = (vehicle: Vehicle) => vehicle.id;
 
 const LOCATION_UPDATE_STORAGE_KEY = "mapup.vehicleLocationUpdated";
+const LOCATION_SYNC_SOURCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 function announceLocationUpdate(vehicleId: string) {
-  const message = { type: "vehicle-location-updated", vehicleId, eventId: `${Date.now()}-${Math.random()}` };
+  const message = { type: "vehicle-location-updated", vehicleId, sourceId: LOCATION_SYNC_SOURCE_ID, eventId: `${Date.now()}-${Math.random()}` };
   try {
     if ("BroadcastChannel" in window) {
       const channel = new BroadcastChannel("mapup-vehicle-locations");
@@ -279,6 +281,7 @@ export function VehiclesPage() {
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
   const [timestamp, setTimestamp] = useState(() => localDateTimeValue(new Date()));
+  const [timestampMaximum, setTimestampMaximum] = useState(() => localDateTimeValue(new Date()));
   const [registrationError, setRegistrationError] = useState("");
   const [locationError, setLocationError] = useState("");
   const [registeredMessage, setRegisteredMessage] = useState("");
@@ -286,22 +289,23 @@ export function VehiclesPage() {
   const [proposedLocation, setProposedLocation] = useState<{ vehicleId: string; point: Coordinate } | null>(null);
 
   useEffect(() => {
-    const receiveUpdate = (vehicleId: string) => {
-      if (vehicleId) void queryClient.invalidateQueries({ queryKey: ["vehicle-location", vehicleId] });
+    const receiveUpdate = (message: { type?: string; vehicleId?: string; sourceId?: string } | null | undefined) => {
+      handleVehicleLocationSyncMessage(message, LOCATION_SYNC_SOURCE_ID, (vehicleId) => {
+        void queryClient.invalidateQueries({ queryKey: ["vehicle-location", vehicleId] });
+      });
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key !== LOCATION_UPDATE_STORAGE_KEY || !event.newValue) return;
       try {
-        const message = JSON.parse(event.newValue) as { type?: string; vehicleId?: string };
-        if (message.type === "vehicle-location-updated") receiveUpdate(message.vehicleId ?? "");
+        receiveUpdate(JSON.parse(event.newValue) as { type?: string; vehicleId?: string; sourceId?: string });
       } catch { /* Ignore malformed cross-tab messages. */ }
     };
     let channel: BroadcastChannel | null = null;
     try {
       if ("BroadcastChannel" in window) {
         channel = new BroadcastChannel("mapup-vehicle-locations");
-        channel.onmessage = (event: MessageEvent<{ type?: string; vehicleId?: string }>) => {
-          if (event.data?.type === "vehicle-location-updated") receiveUpdate(event.data.vehicleId ?? "");
+        channel.onmessage = (event: MessageEvent<{ type?: string; vehicleId?: string; sourceId?: string }>) => {
+          receiveUpdate(event.data);
         };
       }
     } catch { channel = null; }
@@ -334,6 +338,7 @@ export function VehiclesPage() {
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === effectiveSelectedId);
   const selectedLocationQuery = locationQueries[vehicles.findIndex((vehicle) => vehicle.id === effectiveSelectedId)];
   const selectedLocation = selectedLocationQuery?.data;
+  const timestampIsFuture = isFutureLocationTimestamp(timestamp);
   const parsedLatitude = Number(latitude);
   const parsedLongitude = Number(longitude);
   const selectedCoordinate: Coordinate | null = latitude.trim() !== ""
@@ -373,6 +378,9 @@ export function VehiclesPage() {
       setProposedLocation(null);
       setLatitude("");
       setLongitude("");
+      const currentLocalTime = localDateTimeValue(new Date());
+      setTimestamp(currentLocalTime);
+      setTimestampMaximum(currentLocalTime);
       queryClient.setQueryData<VehicleLocationResponse>(["vehicle-location", result.vehicle_id], (previous) => ({
         vehicle_id: result.vehicle_id,
         vehicle_number: previous?.vehicle_number ?? vehicles.find((vehicle) => vehicle.id === result.vehicle_id)?.vehicle_number ?? "",
@@ -402,11 +410,13 @@ export function VehiclesPage() {
 
   function switchSelectedVehicle(vehicleId: string) {
     if (updateLocation.isPending || vehicleId === effectiveSelectedId) return;
-    const reset = resetLocationFormOnVehicleSwitch(effectiveSelectedId, vehicleId);
+    const reset = resetLocationFormOnVehicleSwitch(effectiveSelectedId, vehicleId, localDateTimeValue(new Date()));
     setSelectedVehicleId(vehicleId);
     if (!reset) return;
     setLatitude(reset.latitude);
     setLongitude(reset.longitude);
+    setTimestamp(reset.timestamp);
+    setTimestampMaximum(reset.timestamp);
     setProposedLocation(reset.proposedLocation);
     setLocationUpdate(reset.locationUpdate);
     setLocationError(reset.locationError);
@@ -452,6 +462,7 @@ export function VehiclesPage() {
       setLocationError("Enter a valid date and time.");
       return;
     }
+    if (isFutureLocationTimestamp(timestamp)) return;
 
     updateLocation.mutate({
       vehicle_id: effectiveSelectedId,
@@ -466,7 +477,9 @@ export function VehiclesPage() {
     if (!current) return;
     setLatitude(String(current.latitude));
     setLongitude(String(current.longitude));
-    setTimestamp(localDateTimeValue(new Date()));
+    const currentLocalTime = localDateTimeValue(new Date());
+    setTimestamp(currentLocalTime);
+    setTimestampMaximum(currentLocalTime);
     setLocationError("");
   }
 
@@ -552,11 +565,17 @@ export function VehiclesPage() {
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Recorded at</span>
               <input
                 className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                onChange={(event) => setTimestamp(event.target.value)}
+                onChange={(event) => {
+                  setTimestamp(event.target.value);
+                  setTimestampMaximum(localDateTimeValue(new Date()));
+                }}
+                onFocus={() => setTimestampMaximum(localDateTimeValue(new Date()))}
+                max={timestampMaximum}
                 required
                 type="datetime-local"
                 value={timestamp}
               />
+              {timestampIsFuture && <span className="mt-1 block text-xs text-rose-700" role="alert">Recorded at cannot be in the future.</span>}
               <span className="mt-1 block text-[10px] text-slate-400">Sent to the API as an RFC3339 timestamp in UTC.</span>
             </label>
             <div className="sm:col-span-2">
@@ -573,7 +592,7 @@ export function VehiclesPage() {
                 </div>
               )}
               {updateLocation.isPending && <LoadingState title="Saving location" message="Checking current geofence membership…" />}
-              <button className="mt-3 w-full rounded-xl bg-cyan-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-cyan-800 focus:outline-none focus:ring-2 focus:ring-cyan-300 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300" disabled={updateLocation.isPending || vehicles.length === 0} type="submit">
+              <button className="mt-3 w-full rounded-xl bg-cyan-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-cyan-800 focus:outline-none focus:ring-2 focus:ring-cyan-300 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300" disabled={updateLocation.isPending || vehicles.length === 0 || timestampIsFuture} type="submit">
                 {updateLocation.isPending ? "Updating location…" : "Submit location update"}
               </button>
             </div>

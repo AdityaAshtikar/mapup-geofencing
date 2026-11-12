@@ -343,3 +343,69 @@ func TestLocationIntegration(t *testing.T) {
 		t.Fatalf("expected %d concurrent location records, got %d", concurrentCount, locationCount)
 	}
 }
+
+func TestVehicleLocationIsolationIntegration(t *testing.T) {
+	pool := setupTestDB(t)
+	if pool == nil {
+		return
+	}
+	t.Cleanup(pool.Close)
+
+	ctx := context.Background()
+	vehicleRepo := repository.NewVehicleRepository(pool)
+	locationRepo := repository.NewLocationRepository(pool)
+	firstID := id.NewVehicleID()
+	secondID := id.NewVehicleID()
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM vehicles WHERE id = ANY($1)", []string{firstID, secondID}); err != nil {
+			t.Errorf("failed to clean up location isolation vehicles: %v", err)
+		}
+	})
+
+	for i, vehicleID := range []string{firstID, secondID} {
+		vehicle := &model.Vehicle{
+			ID:            vehicleID,
+			VehicleNumber: "TEST-ISOLATION-" + vehicleID,
+			DriverName:    "Location Isolation Driver",
+			VehicleType:   "truck",
+			Phone:         "+1234567890",
+			Status:        model.VehicleStatusActive,
+			CreatedAt:     time.Now().UTC().Add(time.Duration(i) * time.Millisecond),
+		}
+		if err := vehicleRepo.Create(ctx, vehicle); err != nil {
+			t.Fatalf("failed to create isolation test vehicle %s: %v", vehicleID, err)
+		}
+	}
+
+	firstTimestamp := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	secondInitialTimestamp := firstTimestamp.Add(time.Minute)
+	secondUpdatedTimestamp := secondInitialTimestamp.Add(time.Minute)
+
+	if _, _, err := locationRepo.UpdateLocation(ctx, firstID, 70.0, 170.0, firstTimestamp); err != nil {
+		t.Fatalf("failed to set first vehicle's initial location: %v", err)
+	}
+	if _, _, err := locationRepo.UpdateLocation(ctx, secondID, -70.0, -170.0, secondInitialTimestamp); err != nil {
+		t.Fatalf("failed to set second vehicle's initial location: %v", err)
+	}
+	if _, _, err := locationRepo.UpdateLocation(ctx, secondID, -71.0, -171.0, secondUpdatedTimestamp); err != nil {
+		t.Fatalf("failed to update second vehicle's location: %v", err)
+	}
+
+	_, firstLocation, _, err := locationRepo.GetVehicleLocation(ctx, firstID)
+	if err != nil {
+		t.Fatalf("failed to retrieve first vehicle's location: %v", err)
+	}
+	if firstLocation == nil || firstLocation.Latitude != 70.0 || firstLocation.Longitude != 170.0 || !firstLocation.RecordedAt.Equal(firstTimestamp) {
+		t.Fatalf("second vehicle update changed first vehicle's latest location: %+v", firstLocation)
+	}
+
+	_, secondLocation, _, err := locationRepo.GetVehicleLocation(ctx, secondID)
+	if err != nil {
+		t.Fatalf("failed to retrieve second vehicle's location: %v", err)
+	}
+	if secondLocation == nil || secondLocation.Latitude != -71.0 || secondLocation.Longitude != -171.0 || !secondLocation.RecordedAt.Equal(secondUpdatedTimestamp) {
+		t.Fatalf("second vehicle's latest location or timestamp was not updated independently: %+v", secondLocation)
+	}
+}

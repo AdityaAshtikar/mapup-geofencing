@@ -3,6 +3,7 @@ package validator_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"mapup-geofencing/internal/apperror"
 	"mapup-geofencing/internal/validator"
@@ -158,6 +159,38 @@ func TestValidateLocationUpdateValid(t *testing.T) {
 	if ts.IsZero() {
 		t.Fatal("expected non-zero parsed timestamp")
 	}
+}
+
+func TestValidateLocationUpdateTimestampBounds(t *testing.T) {
+	t.Run("current timestamp", func(t *testing.T) {
+		now := time.Now().UTC()
+		parsed, err := validator.ValidateLocationUpdate("veh_123", 37.7849, -122.4194, now.Format(time.RFC3339Nano))
+		if err != nil {
+			t.Fatalf("expected current timestamp to be valid, got: %v", err)
+		}
+		if !parsed.Equal(now) || parsed.Location() != time.UTC {
+			t.Fatalf("expected timestamp normalized to UTC as %v, got %v", now, parsed)
+		}
+	})
+
+	t.Run("past timestamp remains valid", func(t *testing.T) {
+		past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		parsed, err := validator.ValidateLocationUpdate("veh_123", 37.7849, -122.4194, past.Format(time.RFC3339))
+		if err != nil {
+			t.Fatalf("expected historical timestamp to remain valid, got: %v", err)
+		}
+		if !parsed.Equal(past) {
+			t.Fatalf("expected past timestamp %v, got %v", past, parsed)
+		}
+	})
+
+	t.Run("future timestamp with offset is rejected", func(t *testing.T) {
+		future := time.Now().UTC().Add(time.Minute).In(time.FixedZone("UTC+5", 5*60*60))
+		_, err := validator.ValidateLocationUpdate("veh_123", 37.7849, -122.4194, future.Format(time.RFC3339))
+		if err == nil || err.Error() != "timestamp cannot be in the future" {
+			t.Fatalf("expected future timestamp validation error, got: %v", err)
+		}
+	})
 }
 
 func TestValidateLocationUpdateInvalid(t *testing.T) {

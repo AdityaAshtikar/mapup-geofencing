@@ -90,5 +90,10 @@ func ValidateLocationUpdate(vehicleID string, lat, lng float64, timestampStr str
 		return time.Time{}, apperror.NewValidationError("timestamp must be a valid ISO 8601 / RFC3339 string (e.g. 2025-01-15T10:35:00Z)")
 	}
 
-	return parsedTime.UTC(), nil
+	parsedUTC := parsedTime.UTC()
+	if parsedUTC.After(time.Now().UTC()) {
+		return time.Time{}, apperror.NewValidationError("timestamp cannot be in the future")
+	}
+
+	return parsedUTC, nil
 }

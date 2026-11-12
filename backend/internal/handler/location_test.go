@@ -156,6 +156,41 @@ func TestLocationHandlerUpdateValidationError(t *testing.T) {
 	}
 }
 
+func TestLocationHandlerFutureTimestampValidationResponse(t *testing.T) {
+	mockSvc := &mockLocationService{
+		updateFunc: func(ctx context.Context, input service.UpdateLocationInput) (*service.UpdateLocationOutput, error) {
+			return nil, apperror.NewValidationError("timestamp cannot be in the future")
+		},
+	}
+
+	h := handler.NewLocationHandler(mockSvc)
+	body := service.UpdateLocationInput{
+		VehicleID: "veh_456",
+		Latitude:  37.7849,
+		Longitude: -122.4194,
+		Timestamp: "2099-01-15T10:35:00Z",
+	}
+	bodyBytes, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/vehicles/location", bytes.NewReader(bodyBytes))
+	w := httptest.NewRecorder()
+
+	h.UpdateLocation(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", w.Code)
+	}
+	var res map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if res["error"] != "timestamp cannot be in the future" {
+		t.Errorf("expected clear future timestamp error, got %v", res["error"])
+	}
+	if _, ok := res["time_ns"]; !ok {
+		t.Error("expected time_ns in validation error response")
+	}
+}
+
 func TestLocationHandlerGetSuccess(t *testing.T) {
 	mockSvc := &mockLocationService{
 		getFunc: func(ctx context.Context, vehicleID string) (*service.GetVehicleLocationOutput, error) {
