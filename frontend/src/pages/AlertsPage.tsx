@@ -4,6 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { API_BASE_URL, api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
 import { SearchableSelect } from "../components/SearchableSelect";
+import { rememberLiveEvent, savedNotificationPreference, showDesktopAlert } from "../lib/desktopNotifications.mjs";
+import { ALERT_PAGE_SIZE, pageItems } from "../lib/pagination.mjs";
+import { formatLocalTimestamp } from "../lib/formatTimestamp.mjs";
+import { enqueueAlertToast, removeAlertToast } from "../lib/toastQueue.mjs";
 import type { AlertEvent, AlertEventType, AlertRule, ConfigureAlertRequest, GeofenceCategory } from "../types/api";
 import type { Geofence, Vehicle } from "../types/api";
 
@@ -27,6 +31,7 @@ const geofenceValue = (geofence: Geofence) => geofence.id;
 const vehicleLabel = (vehicle: Vehicle) => `${vehicle.vehicle_number} · ${vehicle.driver_name}`;
 const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${vehicle.driver_name}`;
 const vehicleValue = (vehicle: Vehicle) => vehicle.id;
+const PAGE_SIZE = ALERT_PAGE_SIZE;
 
 type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
@@ -71,9 +76,10 @@ function useAlertNotifications() {
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [retryDelay, setRetryDelay] = useState<number | null>(null);
   const [recentAlerts, setRecentAlerts] = useState<AlertEvent[]>([]);
-  const [toastAlert, setToastAlert] = useState<AlertEvent | null>(null);
+  const [toastAlerts, setToastAlerts] = useState<{ id: string; event: AlertEvent }[]>([]);
   const [messageWarning, setMessageWarning] = useState("");
   const seenEventIds = useRef(new Set<string>());
+  const toastTimers = useRef(new Map<string, number>());
 
   useEffect(() => {
     let active = true;
@@ -121,15 +127,16 @@ function useAlertNotifications() {
           }
 
           setMessageWarning("");
-          const knownIds = seenEventIds.current;
-          if (knownIds.has(payload.event_id)) return;
-          knownIds.add(payload.event_id);
-          if (knownIds.size > 500) {
-            const oldestId = knownIds.values().next().value;
-            if (oldestId) knownIds.delete(oldestId);
-          }
+          if (!rememberLiveEvent(seenEventIds.current, payload.event_id)) return;
           setRecentAlerts((alerts) => [payload, ...alerts].slice(0, 50));
-          setToastAlert(payload);
+          setToastAlerts((toasts) => enqueueAlertToast(toasts, payload));
+          const timer = window.setTimeout(() => {
+            toastTimers.current.delete(payload.event_id);
+            setToastAlerts((toasts) => removeAlertToast(toasts, payload.event_id));
+          }, 7_000);
+          toastTimers.current.set(payload.event_id, timer);
+          // Only live messages reach this callback; API history never creates desktop notifications.
+          showDesktopAlert(payload, { enabled: savedNotificationPreference() });
         };
         socket.onerror = () => socket.close();
         socket.onclose = () => {
@@ -157,18 +164,23 @@ function useAlertNotifications() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!toastAlert) return;
-    const toastTimer = window.setTimeout(() => setToastAlert(null), 7_000);
-    return () => window.clearTimeout(toastTimer);
-  }, [toastAlert]);
+  useEffect(() => () => {
+    for (const timer of toastTimers.current.values()) window.clearTimeout(timer);
+    toastTimers.current.clear();
+  }, []);
 
-  return { connectionState, retryDelay, recentAlerts, toastAlert, dismissToast: () => setToastAlert(null), messageWarning };
+  function dismissToast(id: string) {
+    const timer = toastTimers.current.get(id);
+    if (timer !== undefined) window.clearTimeout(timer);
+    toastTimers.current.delete(id);
+    setToastAlerts((toasts) => removeAlertToast(toasts, id));
+  }
+
+  return { connectionState, retryDelay, recentAlerts, toastAlerts, dismissToast, messageWarning };
 }
 
 function formatDate(value: string): string {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  return formatLocalTimestamp(value);
 }
 
 function eventLabel(eventType: string): string {
@@ -179,12 +191,14 @@ export function AlertsPage() {
   const queryClient = useQueryClient();
   const [geofenceId, setGeofenceId] = useState("");
   const [vehicleId, setVehicleId] = useState("");
+  const [rulePage, setRulePage] = useState(1);
+  const [livePage, setLivePage] = useState(1);
   const [formGeofenceId, setFormGeofenceId] = useState("");
   const [formVehicleId, setFormVehicleId] = useState("");
   const [eventType, setEventType] = useState<AlertEventType | "">("");
   const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-  const { connectionState, retryDelay, recentAlerts, toastAlert, dismissToast, messageWarning } = useAlertNotifications();
+  const { connectionState, retryDelay, recentAlerts, toastAlerts, dismissToast, messageWarning } = useAlertNotifications();
 
   const geofencesQuery = useQuery({
     queryKey: ["geofences", ""],
@@ -204,6 +218,13 @@ export function AlertsPage() {
   const geofences = geofencesQuery.data?.geofences ?? [];
   const vehicles = vehiclesQuery.data?.vehicles ?? [];
   const alertRules = alertsQuery.data?.alerts ?? [];
+  const rulePageData = pageItems(alertRules, rulePage, PAGE_SIZE);
+  const livePageData = pageItems(recentAlerts, livePage, PAGE_SIZE);
+  useEffect(() => setRulePage(1), [geofenceId, vehicleId]);
+  useEffect(() => setRulePage(rulePageData.page), [rulePageData.page]);
+  useEffect(() => setLivePage(livePageData.page), [livePageData.page]);
+  const newestLiveEventId = recentAlerts[0]?.event_id;
+  useEffect(() => { if (newestLiveEventId) setLivePage(1); }, [newestLiveEventId]);
 
   const configureAlert = useMutation({
     mutationFn: (request: ConfigureAlertRequest) => api.configureAlert(request),
@@ -243,17 +264,21 @@ export function AlertsPage() {
 
   return (
     <div className="space-y-7">
-      {toastAlert && (
-        <div className="fixed right-4 top-4 z-[1000] w-[min(420px,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl" role="status" aria-live="polite">
+      {toastAlerts.length > 0 && (
+        <div className="fixed right-4 top-4 z-[1000] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-3" aria-live="polite" aria-relevant="additions">
+          {toastAlerts.map(({ id, event }) => (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xl" key={id} role="status">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <p className={`text-xs font-bold uppercase tracking-wide ${toastAlert.event_type === "entry" ? "text-emerald-700" : "text-amber-700"}`}>
-                Vehicle {toastAlert.event_type === "entry" ? "entered" : "exited"} a geofence
+              <p className={`text-xs font-bold uppercase tracking-wide ${event.event_type === "entry" ? "text-emerald-700" : "text-amber-700"}`}>
+                Vehicle {event.event_type === "entry" ? "entered" : "exited"} a geofence
               </p>
-              <AlertDetails event={toastAlert} compact />
+              <AlertDetails event={event} compact />
             </div>
-            <button aria-label="Dismiss notification" className="rounded-lg px-2 py-1 text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700" onClick={dismissToast} type="button">×</button>
+            <button aria-label={`Dismiss ${event.event_type} alert`} className="rounded-lg px-2 py-1 text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700" onClick={() => dismissToast(id)} type="button">×</button>
           </div>
+        </div>
+          ))}
         </div>
       )}
 
@@ -376,9 +401,12 @@ export function AlertsPage() {
               </div>
             )}
             {alertsQuery.isSuccess && alertRules.length > 0 && (
+              <>
               <ul className="divide-y divide-slate-100">
-                {alertRules.map((rule) => <AlertRuleRow key={rule.alert_id} rule={rule} />)}
+                {rulePageData.items.map((rule) => <AlertRuleRow key={rule.alert_id} rule={rule} />)}
               </ul>
+              <PaginationControls section="configurations" currentPage={rulePageData.page} pageCount={rulePageData.pageCount} start={rulePageData.start} end={rulePageData.end} total={rulePageData.total} onPageChange={setRulePage} />
+              </>
             )}
           </div>
         </section>
@@ -400,17 +428,36 @@ export function AlertsPage() {
               <p className="mt-1 text-xs text-slate-500">The feed will show events matching configured rules when a vehicle crosses a boundary.</p>
             </div>
           ) : (
+            <>
             <ol className="grid gap-3 md:grid-cols-2">
-              {recentAlerts.map((alert) => (
+              {livePageData.items.map((alert) => (
                 <li className="rounded-xl border border-slate-200 p-4" key={alert.event_id}>
                   <AlertDetails event={alert} />
                 </li>
               ))}
             </ol>
+            <PaginationControls section="alerts" currentPage={livePageData.page} pageCount={livePageData.pageCount} start={livePageData.start} end={livePageData.end} total={livePageData.total} onPageChange={setLivePage} />
+            </>
           )}
         </div>
       </section>
     </div>
+  );
+}
+
+function PaginationControls({ section, currentPage, pageCount, start, end, total, onPageChange }: {
+  section: string; currentPage: number; pageCount: number; start: number; end: number; total: number; onPageChange: (page: number) => void;
+}) {
+  const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
+  return (
+    <nav aria-label={`${section} pagination`} className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+      <p className="text-xs text-slate-500">Showing {start}–{end} of {total} {section}</p>
+      <div className="flex flex-wrap items-center gap-1">
+        <button aria-label={`Previous ${section} page`} className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40" disabled={currentPage <= 1} onClick={() => onPageChange(currentPage - 1)} type="button">Previous</button>
+        {pages.map((page) => <button aria-current={page === currentPage ? "page" : undefined} aria-label={`${section} page ${page}`} className={`h-8 min-w-8 rounded-lg px-2 text-xs font-semibold ${page === currentPage ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`} key={page} onClick={() => onPageChange(page)} type="button">{page}</button>)}
+        <button aria-label={`Next ${section} page`} className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40" disabled={currentPage >= pageCount} onClick={() => onPageChange(currentPage + 1)} type="button">Next</button>
+      </div>
+    </nav>
   );
 }
 
