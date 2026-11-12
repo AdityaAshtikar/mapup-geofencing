@@ -77,11 +77,11 @@ export function DashboardPage() {
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">Workspace foundation</p>
-          <h2 className="mt-1 text-lg font-semibold text-slate-900">Ready for the next layer</h2>
-          <p className="mt-2 text-sm leading-6 text-slate-600">Navigation, data fetching, API types, and map dependencies are in place for feature work.</p>
+          <h2 className="mt-1 text-lg font-semibold text-slate-900">Fleet operations are ready</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-600">Manage geofences and vehicles, configure alerts, and review persisted entry and exit events.</p>
           <div className="mt-5 flex items-center gap-2 text-xs font-semibold text-blue-700">
             <span className="h-2 w-2 rounded-full bg-blue-500" />
-            Frontend foundation
+            Operations workspace
           </div>
         </div>
       </section>
@@ -92,7 +92,7 @@ export function DashboardPage() {
             <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">Navigate</p>
             <h2 className="mt-1 text-lg font-semibold text-slate-900" id="areas-title">Workspace areas</h2>
           </div>
-          <span className="text-xs text-slate-500">Feature pages are ready for implementation</span>
+          <span className="text-xs text-slate-500">Geofences, vehicles, alerts, and history</span>
         </div>
         <div className="grid gap-3 md:grid-cols-3">
           {shortcuts.map((shortcut) => (
