@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
+import { CircleMarker, MapContainer, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
 import { SearchableSelect } from "../components/SearchableSelect";
+import { resetLocationFormOnVehicleSwitch } from "../lib/vehicleLocationForm.mjs";
 import type {
   Coordinate,
   Geofence,
@@ -27,6 +28,23 @@ const vehicleColors = ["#2563eb", "#7c3aed", "#0891b2", "#ea580c", "#16a34a", "#
 const vehicleLabel = (vehicle: Vehicle) => `${vehicle.vehicle_number} · ${vehicle.driver_name}`;
 const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${vehicle.driver_name}`;
 const vehicleValue = (vehicle: Vehicle) => vehicle.id;
+
+const LOCATION_UPDATE_STORAGE_KEY = "mapup.vehicleLocationUpdated";
+
+function announceLocationUpdate(vehicleId: string) {
+  const message = { type: "vehicle-location-updated", vehicleId, eventId: `${Date.now()}-${Math.random()}` };
+  try {
+    if ("BroadcastChannel" in window) {
+      const channel = new BroadcastChannel("mapup-vehicle-locations");
+      channel.postMessage(message);
+      channel.close();
+      return;
+    }
+  } catch {
+    // Use the storage event fallback if BroadcastChannel is blocked.
+  }
+  try { localStorage.setItem(LOCATION_UPDATE_STORAGE_KEY, JSON.stringify(message)); } catch { /* Cross-tab sync is best effort. */ }
+}
 
 function localDateTimeValue(date: Date): string {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -104,6 +122,7 @@ function VehicleMap({
   vehicles,
   selectedVehicleId,
   selectedCoordinate,
+  proposedLocation,
   onSelectVehicle,
   onSelectLocation,
 }: {
@@ -112,6 +131,7 @@ function VehicleMap({
   vehicles: Vehicle[];
   selectedVehicleId: string;
   selectedCoordinate: Coordinate | null;
+  proposedLocation: Coordinate | null;
   onSelectVehicle: (vehicleId: string) => void;
   onSelectLocation: (point: Coordinate) => void;
 }) {
@@ -144,7 +164,7 @@ function VehicleMap({
                 <strong>{geofence.name}</strong>
                 <br />
                 {categoryStyles[geofence.category]?.label ?? geofence.category}
-                {selectedCoordinate && (
+        {selectedCoordinate && !proposedLocation && (
                   <div className="map-popup-coordinates">
                     <br />Latitude: {selectedCoordinate[0].toFixed(6)}
                     <br />Longitude: {selectedCoordinate[1].toFixed(6)}
@@ -190,7 +210,16 @@ function VehicleMap({
             </CircleMarker>
           );
         })}
-        {selectedCoordinate && (
+        {proposedLocation && (() => {
+          const origin = locations.find((location) => location.vehicle_id === selectedVehicleId)?.current_location;
+          return <>
+            {origin && <Polyline positions={[[origin.latitude, origin.longitude], proposedLocation]} pathOptions={{ color: "#0f172a", dashArray: "6 8", weight: 3 }} />}
+            <CircleMarker center={proposedLocation} pathOptions={{ color: "white", weight: 3, fillColor: "#06b6d4", fillOpacity: 1 }} radius={9}>
+              <Tooltip direction="top" permanent>Proposed location</Tooltip>
+            </CircleMarker>
+          </>;
+        })()}
+        {selectedCoordinate && !proposedLocation && (
           <CircleMarker
             bubblingMouseEvents={false}
             center={selectedCoordinate}
@@ -254,6 +283,34 @@ export function VehiclesPage() {
   const [locationError, setLocationError] = useState("");
   const [registeredMessage, setRegisteredMessage] = useState("");
   const [locationUpdate, setLocationUpdate] = useState<UpdateVehicleLocationResponse | null>(null);
+  const [proposedLocation, setProposedLocation] = useState<{ vehicleId: string; point: Coordinate } | null>(null);
+
+  useEffect(() => {
+    const receiveUpdate = (vehicleId: string) => {
+      if (vehicleId) void queryClient.invalidateQueries({ queryKey: ["vehicle-location", vehicleId] });
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== LOCATION_UPDATE_STORAGE_KEY || !event.newValue) return;
+      try {
+        const message = JSON.parse(event.newValue) as { type?: string; vehicleId?: string };
+        if (message.type === "vehicle-location-updated") receiveUpdate(message.vehicleId ?? "");
+      } catch { /* Ignore malformed cross-tab messages. */ }
+    };
+    let channel: BroadcastChannel | null = null;
+    try {
+      if ("BroadcastChannel" in window) {
+        channel = new BroadcastChannel("mapup-vehicle-locations");
+        channel.onmessage = (event: MessageEvent<{ type?: string; vehicleId?: string }>) => {
+          if (event.data?.type === "vehicle-location-updated") receiveUpdate(event.data.vehicleId ?? "");
+        };
+      }
+    } catch { channel = null; }
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      if (channel) { channel.onmessage = null; channel.close(); }
+    };
+  }, [queryClient]);
 
   const vehiclesQuery = useQuery({
     queryKey: ["vehicles"],
@@ -310,9 +367,23 @@ export function VehiclesPage() {
 
   const updateLocation = useMutation({
     mutationFn: (request: UpdateVehicleLocationRequest) => api.updateVehicleLocation(request),
-    onSuccess: async (result) => {
+    onSuccess: async (result, request) => {
       setLocationUpdate(result);
       setLocationError("");
+      setProposedLocation(null);
+      setLatitude("");
+      setLongitude("");
+      queryClient.setQueryData<VehicleLocationResponse>(["vehicle-location", result.vehicle_id], (previous) => ({
+        vehicle_id: result.vehicle_id,
+        vehicle_number: previous?.vehicle_number ?? vehicles.find((vehicle) => vehicle.id === result.vehicle_id)?.vehicle_number ?? "",
+        current_location: { latitude: request.latitude, longitude: request.longitude, timestamp: request.timestamp },
+        current_geofences: result.current_geofences.map((membership) => ({
+          ...membership,
+          category: geofences.find((geofence) => geofence.id === membership.geofence_id)?.category ?? "delivery_zone",
+        })),
+        time_ns: result.time_ns,
+      }));
+      announceLocationUpdate(result.vehicle_id);
       await queryClient.invalidateQueries({ queryKey: ["vehicle-location", result.vehicle_id] });
     },
     onError: (error) => {
@@ -328,6 +399,18 @@ export function VehiclesPage() {
       setSelectedVehicleId(effectiveSelectedId);
     }
   }, [effectiveSelectedId, selectedVehicleId]);
+
+  function switchSelectedVehicle(vehicleId: string) {
+    if (updateLocation.isPending || vehicleId === effectiveSelectedId) return;
+    const reset = resetLocationFormOnVehicleSwitch(effectiveSelectedId, vehicleId);
+    setSelectedVehicleId(vehicleId);
+    if (!reset) return;
+    setLatitude(reset.latitude);
+    setLongitude(reset.longitude);
+    setProposedLocation(reset.proposedLocation);
+    setLocationUpdate(reset.locationUpdate);
+    setLocationError(reset.locationError);
+  }
 
   function submitRegistration(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -388,8 +471,10 @@ export function VehiclesPage() {
   }
 
   function selectMapLocation(point: Coordinate) {
+    if (!effectiveSelectedId) return;
     setLatitude(String(point[0]));
     setLongitude(String(point[1]));
+    setProposedLocation({ vehicleId: effectiveSelectedId, point });
     setLocationError("");
     setLocationUpdate(null);
   }
@@ -443,6 +528,7 @@ export function VehiclesPage() {
                 Use latest coordinates
               </button>
             )}
+            {proposedLocation?.vehicleId === effectiveSelectedId && <button className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50" onClick={() => { setProposedLocation(null); setLatitude(""); setLongitude(""); }} type="button">Cancel map selection</button>}
           </div>
           <form className="mt-5 grid gap-4 sm:grid-cols-2" noValidate onSubmit={submitLocation}>
             <label className="sm:col-span-2">
@@ -454,14 +540,14 @@ export function VehiclesPage() {
                 getSearchText={vehicleSearchText}
                 getValue={vehicleValue}
                 label="Vehicle for location update"
-                onChange={(id) => { setSelectedVehicleId(id); setLocationUpdate(null); setLocationError(""); }}
+                onChange={switchSelectedVehicle}
                 options={vehicles}
                 placeholder={vehicles.length ? "Search vehicles…" : "No vehicles registered"}
                 value={effectiveSelectedId}
               />
             </label>
-            <Field label="Latitude" value={latitude} onChange={setLatitude} placeholder="37.7749" type="number" inputMode="decimal" min={-90} max={90} step="any" />
-            <Field label="Longitude" value={longitude} onChange={setLongitude} placeholder="-122.4194" type="number" inputMode="decimal" min={-180} max={180} step="any" />
+            <Field label="Latitude" value={latitude} onChange={(value) => { setLatitude(value); setProposedLocation(null); }} placeholder="37.7749" type="number" inputMode="decimal" min={-90} max={90} step="any" />
+            <Field label="Longitude" value={longitude} onChange={(value) => { setLongitude(value); setProposedLocation(null); }} placeholder="-122.4194" type="number" inputMode="decimal" min={-180} max={180} step="any" />
             <label className="sm:col-span-2">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Recorded at</span>
               <input
@@ -500,6 +586,7 @@ export function VehiclesPage() {
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Live fleet map</h2>
             <p className="mt-0.5 text-xs text-slate-500">Latest known vehicle positions and saved geofence boundaries</p>
+            {selectedVehicle && <p className="mt-1 text-xs font-medium text-cyan-800">Selected: {selectedVehicle.vehicle_number} · {selectedVehicle.driver_name}</p>}
           </div>
           <div className="flex flex-wrap gap-3 text-[10px] text-slate-500">
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Vehicle</span>
@@ -525,11 +612,13 @@ export function VehiclesPage() {
           geofences={geofences}
           locations={vehicleLocations}
           vehicles={vehicles}
-          onSelectVehicle={setSelectedVehicleId}
+          onSelectVehicle={switchSelectedVehicle}
           onSelectLocation={selectMapLocation}
           selectedCoordinate={selectedCoordinate}
+          proposedLocation={proposedLocation?.vehicleId === effectiveSelectedId ? proposedLocation.point : null}
           selectedVehicleId={effectiveSelectedId}
         />
+        {selectedVehicle && <p className="mt-3 rounded-xl border border-cyan-100 bg-cyan-50 px-3 py-2 text-sm text-cyan-950">Updating <strong>{selectedVehicle.vehicle_number}</strong> · {selectedVehicle.driver_name}</p>}
         {selectedVehicle && selectedLocationQuery?.isSuccess && !selectedLocation?.current_location && (
           <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="status">
             {selectedVehicle.vehicle_number} has no saved location yet, so the map cannot focus on a vehicle position. Click the map to choose a location.
@@ -577,7 +666,7 @@ export function VehiclesPage() {
                     <button
                       aria-pressed={isSelected}
                       className={`h-full w-full rounded-xl border p-4 text-left transition ${isSelected ? "border-blue-300 bg-blue-50/60 ring-1 ring-blue-100" : "border-slate-200 hover:border-slate-300 hover:bg-slate-50"}`}
-                      onClick={() => setSelectedVehicleId(vehicle.id)}
+                      onClick={() => switchSelectedVehicle(vehicle.id)}
                       type="button"
                     >
                       <div className="flex items-start justify-between gap-3">
