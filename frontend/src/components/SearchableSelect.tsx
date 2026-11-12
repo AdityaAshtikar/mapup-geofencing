@@ -140,7 +140,11 @@ export function SearchableSelect<T>({
             <span aria-hidden="true">×</span>
           </button>
         )}
-        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-slate-400">⌄</span>
+        <span aria-hidden="true" className={`pointer-events-none absolute inset-y-0 right-0 flex w-9 items-center justify-center text-slate-400 ${compact ? "text-xs" : "text-sm"}`}>
+          <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" viewBox="0 0 16 16">
+            <path d="m4 6 4 4 4-4" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" />
+          </svg>
+        </span>
       </div>
 
       {isOpen && (

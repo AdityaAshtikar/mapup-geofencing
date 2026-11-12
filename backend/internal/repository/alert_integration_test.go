@@ -43,17 +43,20 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 
 	vehicleID := id.NewVehicleID()
 	otherVehicleID := id.NewVehicleID()
+	transitionVehicleID := id.NewVehicleID()
 	geofenceID := id.NewGeofenceID()
 	otherGeofenceID := id.NewGeofenceID()
+	transitionSourceGeofenceID := id.NewGeofenceID()
+	transitionGeofenceID := id.NewGeofenceID()
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		for _, vehicleID := range []string{vehicleID, otherVehicleID} {
+		for _, vehicleID := range []string{vehicleID, otherVehicleID, transitionVehicleID} {
 			if _, err := pool.Exec(cleanupCtx, "DELETE FROM vehicles WHERE id = $1", vehicleID); err != nil {
 				t.Errorf("failed to clean up integration vehicle %s: %v", vehicleID, err)
 			}
 		}
-		for _, geofenceID := range []string{geofenceID, otherGeofenceID} {
+		for _, geofenceID := range []string{geofenceID, otherGeofenceID, transitionSourceGeofenceID, transitionGeofenceID} {
 			if _, err := pool.Exec(cleanupCtx, "DELETE FROM geofences WHERE id = $1", geofenceID); err != nil {
 				t.Errorf("failed to clean up integration geofence %s: %v", geofenceID, err)
 			}
@@ -65,6 +68,7 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	for _, vehicle := range []*model.Vehicle{
 		{ID: vehicleID, VehicleNumber: "TEST-ALERT-" + vehicleID, DriverName: "Alert Test Driver", VehicleType: "truck", Phone: "+10000000001", Status: model.VehicleStatusActive},
 		{ID: otherVehicleID, VehicleNumber: "TEST-ALERT-" + otherVehicleID, DriverName: "Other Test Driver", VehicleType: "van", Phone: "+10000000002", Status: model.VehicleStatusActive},
+		{ID: transitionVehicleID, VehicleNumber: "TEST-TRANSITION-" + transitionVehicleID, DriverName: "Transition Test Driver", VehicleType: "van", Phone: "+10000000003", Status: model.VehicleStatusActive},
 	} {
 		if err := vehicleRepo.Create(ctx, vehicle); err != nil {
 			t.Fatalf("failed to create integration vehicle: %v", err)
@@ -75,6 +79,10 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 			Coordinates: [][]float64{{0, 0}, {2, 0}, {2, 2}, {0, 2}, {0, 0}}},
 		{ID: otherGeofenceID, Name: "Other Alert Test Zone " + otherGeofenceID, Description: "test fixture " + otherGeofenceID, Category: model.CategoryDeliveryZone,
 			Coordinates: [][]float64{{10, 10}, {12, 10}, {12, 12}, {10, 12}, {10, 10}}},
+		{ID: transitionSourceGeofenceID, Name: "Transition Source Zone " + transitionSourceGeofenceID, Description: "isolated transition fixture A", Category: model.CategoryRestrictedZone,
+			Coordinates: [][]float64{{40, -102}, {42, -102}, {42, -100}, {40, -100}, {40, -102}}},
+		{ID: transitionGeofenceID, Name: "Transition Destination Zone " + transitionGeofenceID, Description: "isolated overlapping transition fixture B", Category: model.CategoryDeliveryZone,
+			Coordinates: [][]float64{{41, -101}, {43, -101}, {43, -99}, {41, -99}, {41, -101}}},
 	} {
 		if err := geofenceRepo.Create(ctx, geofence); err != nil {
 			t.Fatalf("failed to create integration geofence: %v", err)
@@ -89,6 +97,14 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	}
 	if err := alertRepo.Create(ctx, specificBoth); err != nil {
 		t.Fatalf("failed to create vehicle alert rule: %v", err)
+	}
+	for _, rule := range []*model.AlertRule{
+		{ID: id.NewAlertID(), GeofenceID: transitionSourceGeofenceID, VehicleID: &transitionVehicleID, EventType: "exit", Status: "active", CreatedAt: time.Now().UTC()},
+		{ID: id.NewAlertID(), GeofenceID: transitionGeofenceID, VehicleID: &transitionVehicleID, EventType: "entry", Status: "active", CreatedAt: time.Now().UTC()},
+	} {
+		if err := alertRepo.Create(ctx, rule); err != nil {
+			t.Fatalf("failed to create direct-transition alert rule: %v", err)
+		}
 	}
 	duplicate := &model.AlertRule{ID: id.NewAlertID(), GeofenceID: geofenceID, EventType: "entry", Status: "active", CreatedAt: time.Now().UTC()}
 	if err := alertRepo.Create(ctx, duplicate); err != apperror.ErrDuplicateAlertRule {
@@ -154,6 +170,40 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	}
 	if !receivePersistenceCheck(t, checks) {
 		t.Fatal("exit alert was published before its violation was persisted")
+	}
+
+	// The direct-transition fixture is deliberately isolated from the other test
+	// polygons: the original fixtures are around (0, 0) and (10, 10); this
+	// isolated pair is around (41, -101). Each endpoint belongs to exactly one.
+	transitionBase := baseTime.Add(2 * time.Minute)
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: transitionVehicleID, Latitude: 40.5, Longitude: -101.5, Timestamp: transitionBase.Format(time.RFC3339)}); err != nil {
+		t.Fatalf("failed to establish direct-transition baseline: %v", err)
+	}
+	transitionAt := transitionBase.Add(time.Minute)
+	transitionResult, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: transitionVehicleID, Latitude: 42.5, Longitude: -99.5, Timestamp: transitionAt.Format(time.RFC3339)})
+	if err != nil {
+		t.Fatalf("failed to update location across geofences: %v", err)
+	}
+	if len(transitionResult.Violations) != 2 {
+		t.Fatalf("expected exit-A and entry-B violations, got %+v", transitionResult.Violations)
+	}
+	var sawExitA, sawEntryB bool
+	for _, violation := range transitionResult.Violations {
+		sawExitA = sawExitA || (violation.GeofenceID == transitionSourceGeofenceID && violation.EventType == model.EventTypeExit)
+		sawEntryB = sawEntryB || (violation.GeofenceID == transitionGeofenceID && violation.EventType == model.EventTypeEntry)
+	}
+	if !sawExitA || !sawEntryB {
+		t.Fatalf("expected exit-A and entry-B violations, got %+v", transitionResult.Violations)
+	}
+	for range 2 {
+		event := receiveAlertEvent(t, events)
+		if event.Vehicle.VehicleID != transitionVehicleID ||
+			!((event.Geofence.GeofenceID == transitionSourceGeofenceID && event.EventType == "exit") || (event.Geofence.GeofenceID == transitionGeofenceID && event.EventType == "entry")) {
+			t.Fatalf("unexpected direct-transition alert: %+v", event)
+		}
+		if !receivePersistenceCheck(t, checks) {
+			t.Fatalf("direct-transition alert %s/%s was published before persistence", event.Geofence.GeofenceID, event.EventType)
+		}
 	}
 
 	// A transition without a matching rule remains durable history but is not pushed.
