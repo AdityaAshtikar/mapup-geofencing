@@ -4,7 +4,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { GeofencesPage } from "./pages/GeofencesPage";
 import { VehiclesPage } from "./pages/VehiclesPage";
 import { AlertsPage } from "./pages/AlertsPage";
-import { SectionPlaceholderPage } from "./pages/SectionPlaceholderPage";
+import { ViolationHistoryPage } from "./pages/ViolationHistoryPage";
 
 export function App() {
   return (
@@ -15,7 +15,7 @@ export function App() {
         <Route path="geofences" element={<GeofencesPage />} />
         <Route path="vehicles" element={<VehiclesPage />} />
         <Route path="alerts" element={<AlertsPage />} />
-        <Route path="violations/history" element={<SectionPlaceholderPage />} />
+        <Route path="violations/history" element={<ViolationHistoryPage />} />
         <Route path="*" element={<Navigate replace to="/dashboard" />} />
       </Route>
     </Routes>
