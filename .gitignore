@@ -11,6 +11,11 @@ bin/
 *.out
 coverage.txt
 
+# Frontend dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
 # Environment and secrets
 .env
 *.env.local
