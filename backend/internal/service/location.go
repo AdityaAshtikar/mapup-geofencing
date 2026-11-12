@@ -48,13 +48,22 @@ type LocationService interface {
 	GetVehicleLocation(ctx context.Context, vehicleID string) (*GetVehicleLocationOutput, error)
 }
 
+type ViolationDispatcher interface {
+	DispatchViolations([]model.Violation)
+}
+
 type locationService struct {
-	repo repository.LocationRepository
+	repo            repository.LocationRepository
+	alertDispatcher ViolationDispatcher
 }
 
 // NewLocationService creates a new LocationService
-func NewLocationService(repo repository.LocationRepository) LocationService {
-	return &locationService{repo: repo}
+func NewLocationService(repo repository.LocationRepository, dispatchers ...ViolationDispatcher) LocationService {
+	service := &locationService{repo: repo}
+	if len(dispatchers) > 0 {
+		service.alertDispatcher = dispatchers[0]
+	}
+	return service
 }
 
 func (s *locationService) UpdateLocation(ctx context.Context, input UpdateLocationInput) (*UpdateLocationOutput, error) {
@@ -68,6 +77,11 @@ func (s *locationService) UpdateLocation(ctx context.Context, input UpdateLocati
 	currentGeos, violations, err := s.repo.UpdateLocation(ctx, vID, input.Latitude, input.Longitude, recordedAt)
 	if err != nil {
 		return nil, err
+	}
+	if len(violations) > 0 && s.alertDispatcher != nil {
+		// The repository commits locations and violations before returning. Dispatch is
+		// a bounded, non-blocking queue, so WebSocket clients cannot stall this request.
+		s.alertDispatcher.DispatchViolations(violations)
 	}
 
 	if currentGeos == nil {

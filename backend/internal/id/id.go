@@ -32,3 +32,21 @@ func NewViolationID() string {
 	}
 	return "viol_" + val
 }
+
+// NewAlertID returns a new unique ID with prefix "alert_"
+func NewAlertID() string {
+	val, err := gonanoid.Generate(alphabet, 12)
+	if err != nil {
+		return "alert_fallback"
+	}
+	return "alert_" + val
+}
+
+// NewEventID returns a new unique ID with prefix "evt_"
+func NewEventID() string {
+	val, err := gonanoid.Generate(alphabet, 12)
+	if err != nil {
+		return "evt_fallback"
+	}
+	return "evt_" + val
+}

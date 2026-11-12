@@ -20,6 +20,9 @@ var (
 	// ErrDuplicateVehicle is returned when vehicle_number constraint is violated (HTTP 409)
 	ErrDuplicateVehicle = errors.New("vehicle with this vehicle_number already exists")
 
+	// ErrDuplicateAlertRule is returned when the same alert rule already exists (HTTP 409)
+	ErrDuplicateAlertRule = errors.New("alert rule already exists")
+
 	// ErrNotFound is returned when a requested resource does not exist (HTTP 404)
 	ErrNotFound = errors.New("resource not found")
 )

@@ -18,6 +18,27 @@ services:
       retries: 10
       start_period: 5s
 
+  # Dedicated PostGIS instance for integration tests. It uses a separate
+  # database, host port, and Docker volume from the development `db` service.
+  test-db:
+    image: postgis/postgis:16-3.4
+    container_name: mapup_postgres_test
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: mapup_test
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mapup_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
   backend:
     build:
       context: ./backend
@@ -37,3 +58,4 @@ services:
 
 volumes:
   postgres_data:
+  postgres_test_data:

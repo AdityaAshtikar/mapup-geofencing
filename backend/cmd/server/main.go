@@ -48,15 +48,22 @@ func main() {
 	geofenceRepo := repository.NewGeofenceRepository(pool)
 	vehicleRepo := repository.NewVehicleRepository(pool)
 	locationRepo := repository.NewLocationRepository(pool)
+	alertRepo := repository.NewAlertRepository(pool)
+	violationRepo := repository.NewViolationRepository(pool)
+	alertHub := service.NewAlertHub(cfg.AllowedOrigins)
+	defer alertHub.Close()
+	alertManager := service.NewAlertService(alertRepo, violationRepo, alertHub)
+	defer alertManager.Close()
 
 	geofenceService := service.NewGeofenceService(geofenceRepo)
 	vehicleService := service.NewVehicleService(vehicleRepo)
-	locationService := service.NewLocationService(locationRepo)
+	locationService := service.NewLocationService(locationRepo, alertManager)
 
 	// Handlers
 	geofenceHandler := handler.NewGeofenceHandler(geofenceService)
 	vehicleHandler := handler.NewVehicleHandler(vehicleService)
 	locationHandler := handler.NewLocationHandler(locationService)
+	alertHandler := handler.NewAlertHandler(alertManager)
 	healthHandler := handler.NewHealthHandler(pool)
 
 	// 5. Setup Router
@@ -92,6 +99,12 @@ func main() {
 	// Vehicle Location Tracking Endpoints (Milestone 3)
 	r.Post("/vehicles/location", locationHandler.UpdateLocation)
 	r.Get("/vehicles/location/{vehicle_id}", locationHandler.GetLocation)
+
+	// Alert configuration, durable event history, and real-time notifications (Milestone 4)
+	r.Post("/alerts/configure", alertHandler.Configure)
+	r.Get("/alerts", alertHandler.List)
+	r.Get("/violations/history", alertHandler.History)
+	r.Handle("/ws/alerts", alertHub)
 
 	// 6. Start HTTP Server with Graceful Shutdown
 	server := &http.Server{
