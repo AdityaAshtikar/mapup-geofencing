@@ -18,7 +18,8 @@ import type {
 } from "../types/api";
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
-export const API_BASE_URL = (configuredBaseUrl || "http://localhost:8080").replace(/\/+$/, "");
+const developmentBaseUrl = import.meta.env.DEV ? "http://localhost:8080" : "";
+export const API_BASE_URL = (configuredBaseUrl || developmentBaseUrl).replace(/\/+$/, "");
 
 export class ApiError extends Error {
   readonly status: number;
@@ -33,6 +34,10 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new ApiError("VITE_API_BASE_URL must be set for a production build.", 0);
+  }
+
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");

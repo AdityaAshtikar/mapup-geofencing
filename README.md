@@ -1,3 +1,43 @@
+# MapUp Geofencing & Real-time Alert System
+
+## Project overview
+
+A full-stack vehicle geofencing system. Users can draw geofence polygons, register vehicles, record locations, configure alert rules, receive live entry/exit notifications, and review persisted violation history.
+
+## Architecture
+
+- **React + TypeScript frontend** with Vite, React Router, TanStack Query, Tailwind CSS, and Leaflet.
+- **Go REST and WebSocket backend** organized into handlers, services, repositories, models, and validation.
+- **PostgreSQL + PostGIS** stores vehicles, closed geofence polygons, location history, memberships, alert rules, and durable violations.
+- **Docker Compose** runs the local development/test stack. Production uses a container backend, managed PostGIS database, and static frontend hosting; see [SETUP.md](SETUP.md).
+
+Location transitions are persisted transactionally. Configured matching alerts are published after commit through the WebSocket hub. API polygon coordinates use `[latitude, longitude]`; PostGIS geometry uses `[longitude, latitude]` after an explicit conversion.
+
+## Technology stack
+
+Go 1.25 · Chi · pgx · PostgreSQL 16/PostGIS · Gorilla WebSocket · React · TypeScript · Vite · TanStack Query · Tailwind CSS · Leaflet · Docker Compose
+
+## Screenshots
+
+Add screenshots of the dashboard, geofence editor, vehicle page, live alerts, and violation history before submission.
+
+- Dashboard: _Screenshot pending._
+- Geofence management: _Screenshot pending._
+- Vehicles: _Screenshot pending._
+- Live alerts and violation history: _Screenshots pending._
+
+## Deployment links
+
+- **Frontend:** _Not deployed yet — add the production URL after verification._
+- **Backend API:** _Not deployed yet — add the production URL after verification._
+- **Walkthrough video (30–45 minutes):** _Add the unlisted video link before submission._
+
+## Setup
+
+See [SETUP.md](SETUP.md) for prerequisites, local startup, test database setup, API overview, and production deployment instructions.
+
+---
+
 # Full-Stack Developer Assessment: Geofencing & Real-time Alert System
 
 ## 📋 Overview

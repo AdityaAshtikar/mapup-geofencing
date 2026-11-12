@@ -26,6 +26,9 @@ func main() {
 
 	// 1. Load configuration
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("Fatal: Invalid configuration: %v", err)
+	}
 
 	// 2. Connect to database
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

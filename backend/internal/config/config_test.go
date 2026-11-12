@@ -50,3 +50,37 @@ func TestConfigEnvOverrides(t *testing.T) {
 		t.Errorf("expected overridden DBMaxConns 50, got %d", cfg.DBMaxConns)
 	}
 }
+
+func TestProductionConfigRequiresExplicitDatabaseAndHTTPSOrigins(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("ALLOWED_ORIGINS", "")
+
+	cfg := config.Load()
+	if cfg.DatabaseURL != "" {
+		t.Fatalf("production must not fall back to a development database URL")
+	}
+	if len(cfg.AllowedOrigins) != 0 {
+		t.Fatalf("production must not fall back to localhost CORS origins")
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected missing production settings to fail validation")
+	}
+
+	t.Setenv("DATABASE_URL", "postgres://db.example.com:5432/app?sslmode=require")
+	t.Setenv("ALLOWED_ORIGINS", "https://mapup.example.com")
+	cfg = config.Load()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected complete production config to validate: %v", err)
+	}
+}
+
+func TestProductionConfigRejectsInsecureOrigin(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("DATABASE_URL", "postgres://db.example.com:5432/app?sslmode=require")
+	t.Setenv("ALLOWED_ORIGINS", "http://mapup.example.com")
+
+	if err := config.Load().Validate(); err == nil {
+		t.Fatal("expected production HTTP origin to fail validation")
+	}
+}
