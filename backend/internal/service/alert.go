@@ -26,11 +26,14 @@ type ConfigureAlertInput struct {
 }
 
 type ConfigureAlertOutput struct {
-	AlertID    string  `json:"alert_id"`
-	GeofenceID string  `json:"geofence_id"`
-	VehicleID  *string `json:"vehicle_id"`
-	EventType  string  `json:"event_type"`
-	Status     string  `json:"status"`
+	AlertID       string    `json:"alert_id"`
+	GeofenceID    string    `json:"geofence_id"`
+	GeofenceName  string    `json:"geofence_name"`
+	VehicleID     *string   `json:"vehicle_id"`
+	VehicleNumber *string   `json:"vehicle_number"`
+	EventType     string    `json:"event_type"`
+	Status        string    `json:"status"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 type ViolationHistoryInput struct {
@@ -107,15 +110,19 @@ func (s *AlertManager) Configure(ctx context.Context, input ConfigureAlertInput)
 		Status:     "active",
 		CreatedAt:  time.Now().UTC(),
 	}
-	if err := s.rules.Create(ctx, rule); err != nil {
+	created, err := s.rules.Create(ctx, rule)
+	if err != nil {
 		return nil, err
 	}
 	return &ConfigureAlertOutput{
-		AlertID:    rule.ID,
-		GeofenceID: rule.GeofenceID,
-		VehicleID:  rule.VehicleID,
-		EventType:  rule.EventType,
-		Status:     rule.Status,
+		AlertID:       created.ID,
+		GeofenceID:    created.GeofenceID,
+		GeofenceName:  created.GeofenceName,
+		VehicleID:     created.VehicleID,
+		VehicleNumber: created.VehicleNumber,
+		EventType:     created.EventType,
+		Status:        created.Status,
+		CreatedAt:     created.CreatedAt,
 	}, nil
 }
 

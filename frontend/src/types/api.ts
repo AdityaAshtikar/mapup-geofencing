@@ -36,9 +36,7 @@ export interface CreateGeofenceRequest {
   category: GeofenceCategory;
 }
 
-export interface CreateGeofenceResponse {
-  id: string;
-  name: string;
+export interface CreateGeofenceResponse extends Geofence {
   status: string;
   time_ns: string;
 }
@@ -65,10 +63,7 @@ export interface RegisterVehicleRequest {
   phone: string;
 }
 
-export interface RegisterVehicleResponse {
-  id: string;
-  vehicle_number: string;
-  status: string;
+export interface RegisterVehicleResponse extends Vehicle {
   time_ns: string;
 }
 
@@ -88,11 +83,13 @@ export interface CurrentGeofenceStatus {
   geofence_id: string;
   geofence_name: string;
   status: "inside";
+  category?: GeofenceCategory;
 }
 
 export interface UpdateVehicleLocationResponse {
   vehicle_id: string;
   location_updated: boolean;
+  current_location: CurrentLocation;
   current_geofences: CurrentGeofenceStatus[];
   time_ns: string;
 }
@@ -123,12 +120,7 @@ export interface ConfigureAlertRequest {
   event_type: AlertEventType;
 }
 
-export interface ConfigureAlertResponse {
-  alert_id: string;
-  geofence_id: string;
-  vehicle_id: string | null;
-  event_type: AlertEventType;
-  status: string;
+export interface ConfigureAlertResponse extends AlertRule {
   time_ns: string;
 }
 

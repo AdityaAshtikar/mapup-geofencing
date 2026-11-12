@@ -23,6 +23,7 @@ type UpdateLocationInput struct {
 type UpdateLocationOutput struct {
 	VehicleID        string                        `json:"vehicle_id"`
 	LocationUpdated  bool                          `json:"location_updated"`
+	CurrentLocation  *CurrentLocationInfo          `json:"current_location"`
 	CurrentGeofences []model.CurrentGeofenceStatus `json:"current_geofences"`
 	Violations       []model.Violation             `json:"-"`
 }
@@ -74,7 +75,7 @@ func (s *locationService) UpdateLocation(ctx context.Context, input UpdateLocati
 		return nil, err
 	}
 
-	currentGeos, violations, err := s.repo.UpdateLocation(ctx, vID, input.Latitude, input.Longitude, recordedAt)
+	currentGeos, violations, latestLocation, err := s.repo.UpdateLocationWithCurrent(ctx, vID, input.Latitude, input.Longitude, recordedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -88,9 +89,19 @@ func (s *locationService) UpdateLocation(ctx context.Context, input UpdateLocati
 		currentGeos = []model.CurrentGeofenceStatus{}
 	}
 
+	var locationInfo *CurrentLocationInfo
+	if latestLocation != nil {
+		locationInfo = &CurrentLocationInfo{
+			Latitude:  latestLocation.Latitude,
+			Longitude: latestLocation.Longitude,
+			Timestamp: latestLocation.RecordedAt.UTC().Format(time.RFC3339),
+		}
+	}
+
 	return &UpdateLocationOutput{
 		VehicleID:        vID,
 		LocationUpdated:  true,
+		CurrentLocation:  locationInfo,
 		CurrentGeofences: currentGeos,
 		Violations:       violations,
 	}, nil
@@ -112,7 +123,7 @@ func (s *locationService) GetVehicleLocation(ctx context.Context, vehicleID stri
 		locInfo = &CurrentLocationInfo{
 			Latitude:  latestLoc.Latitude,
 			Longitude: latestLoc.Longitude,
-			Timestamp: latestLoc.RecordedAt.Format(time.RFC3339),
+			Timestamp: latestLoc.RecordedAt.UTC().Format(time.RFC3339),
 		}
 	}
 

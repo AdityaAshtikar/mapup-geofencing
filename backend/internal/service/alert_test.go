@@ -15,9 +15,12 @@ type alertRuleRepoFake struct {
 	createErr error
 }
 
-func (f *alertRuleRepoFake) Create(_ context.Context, rule *model.AlertRule) error {
+func (f *alertRuleRepoFake) Create(_ context.Context, rule *model.AlertRule) (*model.AlertRule, error) {
 	f.created = rule
-	return f.createErr
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	return rule, nil
 }
 func (f *alertRuleRepoFake) List(context.Context, string, string) ([]model.AlertRule, error) {
 	return []model.AlertRule{}, nil

@@ -21,9 +21,13 @@ type RegisterVehicleInput struct {
 
 // RegisterVehicleOutput represents the response payload for POST /vehicles
 type RegisterVehicleOutput struct {
-	ID            string `json:"id"`
-	VehicleNumber string `json:"vehicle_number"`
-	Status        string `json:"status"`
+	ID            string    `json:"id"`
+	VehicleNumber string    `json:"vehicle_number"`
+	DriverName    string    `json:"driver_name"`
+	VehicleType   string    `json:"vehicle_type"`
+	Phone         string    `json:"phone"`
+	Status        string    `json:"status"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // VehicleService handles business logic for vehicles
@@ -69,7 +73,11 @@ func (s *vehicleService) Register(ctx context.Context, input RegisterVehicleInpu
 	return &RegisterVehicleOutput{
 		ID:            v.ID,
 		VehicleNumber: v.VehicleNumber,
+		DriverName:    v.DriverName,
+		VehicleType:   v.VehicleType,
+		Phone:         v.Phone,
 		Status:        v.Status,
+		CreatedAt:     v.CreatedAt,
 	}, nil
 }
 

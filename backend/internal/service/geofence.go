@@ -21,9 +21,13 @@ type CreateGeofenceInput struct {
 
 // CreateGeofenceOutput represents the response payload for POST /geofences
 type CreateGeofenceOutput struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Coordinates [][]float64 `json:"coordinates"`
+	Category    string      `json:"category"`
+	CreatedAt   time.Time   `json:"created_at"`
+	Status      string      `json:"status"`
 }
 
 // GeofenceService handles business logic for geofences
@@ -64,9 +68,13 @@ func (s *geofenceService) Create(ctx context.Context, input CreateGeofenceInput)
 	}
 
 	return &CreateGeofenceOutput{
-		ID:     g.ID,
-		Name:   g.Name,
-		Status: "active",
+		ID:          g.ID,
+		Name:        g.Name,
+		Description: g.Description,
+		Coordinates: g.Coordinates,
+		Category:    g.Category,
+		CreatedAt:   g.CreatedAt,
+		Status:      "active",
 	}, nil
 }
 

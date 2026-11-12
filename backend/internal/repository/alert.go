@@ -15,7 +15,7 @@ import (
 
 // AlertRepository stores rules and finds persisted transitions matching active rules.
 type AlertRepository interface {
-	Create(ctx context.Context, rule *model.AlertRule) error
+	Create(ctx context.Context, rule *model.AlertRule) (*model.AlertRule, error)
 	List(ctx context.Context, geofenceID, vehicleID string) ([]model.AlertRule, error)
 	MatchingEvents(ctx context.Context, violations []model.Violation) ([]model.AlertEvent, error)
 }
@@ -28,29 +28,43 @@ func NewAlertRepository(pool *pgxpool.Pool) AlertRepository {
 	return &postgresAlertRepository{pool: pool}
 }
 
-func (r *postgresAlertRepository) Create(ctx context.Context, rule *model.AlertRule) error {
+func (r *postgresAlertRepository) Create(ctx context.Context, rule *model.AlertRule) (*model.AlertRule, error) {
 	var vehicleID any
 	if rule.VehicleID != nil {
 		vehicleID = *rule.VehicleID
 	}
 
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO alert_rules (id, geofence_id, vehicle_id, event_type, status, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
-	`, rule.ID, rule.GeofenceID, vehicleID, rule.EventType, rule.Status, rule.CreatedAt)
+	var created model.AlertRule
+	err := r.pool.QueryRow(ctx, `
+		WITH inserted AS (
+			INSERT INTO alert_rules (id, geofence_id, vehicle_id, event_type, status, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, geofence_id, vehicle_id, event_type, status, created_at
+		)
+		SELECT inserted.id, inserted.geofence_id, g.name,
+		       inserted.vehicle_id, v.vehicle_number,
+		       inserted.event_type, inserted.status, inserted.created_at
+		FROM inserted
+		JOIN geofences g ON g.id = inserted.geofence_id
+		LEFT JOIN vehicles v ON v.id = inserted.vehicle_id
+	`, rule.ID, rule.GeofenceID, vehicleID, rule.EventType, rule.Status, rule.CreatedAt).Scan(
+		&created.ID, &created.GeofenceID, &created.GeofenceName,
+		&created.VehicleID, &created.VehicleNumber,
+		&created.EventType, &created.Status, &created.CreatedAt,
+	)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
 			switch {
 			case pgErr.Code == "23505" && pgErr.ConstraintName == "uq_alert_rule":
-				return apperror.ErrDuplicateAlertRule
+				return nil, apperror.ErrDuplicateAlertRule
 			case pgErr.Code == "23503":
-				return apperror.ErrNotFound
+				return nil, apperror.ErrNotFound
 			}
 		}
-		return fmt.Errorf("failed to create alert rule: %w", err)
+		return nil, fmt.Errorf("failed to create alert rule: %w", err)
 	}
-	return nil
+	return &created, nil
 }
 
 func (r *postgresAlertRepository) List(ctx context.Context, geofenceID, vehicleID string) ([]model.AlertRule, error) {

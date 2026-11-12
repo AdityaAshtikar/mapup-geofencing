@@ -16,6 +16,7 @@ import (
 // LocationRepository defines data access operations for vehicle tracking and geofence state
 type LocationRepository interface {
 	UpdateLocation(ctx context.Context, vehicleID string, lat, lng float64, recordedAt time.Time) ([]model.CurrentGeofenceStatus, []model.Violation, error)
+	UpdateLocationWithCurrent(ctx context.Context, vehicleID string, lat, lng float64, recordedAt time.Time) ([]model.CurrentGeofenceStatus, []model.Violation, *model.VehicleLocation, error)
 	GetVehicleLocation(ctx context.Context, vehicleID string) (string, *model.VehicleLocation, []model.CurrentGeofenceStatus, error)
 }
 
@@ -36,9 +37,14 @@ type containingGeofence struct {
 }
 
 func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicleID string, lat, lng float64, recordedAt time.Time) ([]model.CurrentGeofenceStatus, []model.Violation, error) {
+	currentGeofences, violations, _, err := r.UpdateLocationWithCurrent(ctx, vehicleID, lat, lng, recordedAt)
+	return currentGeofences, violations, err
+}
+
+func (r *postgresLocationRepository) UpdateLocationWithCurrent(ctx context.Context, vehicleID string, lat, lng float64, recordedAt time.Time) ([]model.CurrentGeofenceStatus, []model.Violation, *model.VehicleLocation, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to begin transaction: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer func() {
 		_ = tx.Rollback(ctx)
@@ -49,16 +55,75 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 	err = tx.QueryRow(ctx, "SELECT id FROM vehicles WHERE id = $1 FOR UPDATE", vehicleID).Scan(&lockedVehicleID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, apperror.ErrNotFound
+			return nil, nil, nil, apperror.ErrNotFound
 		}
-		return nil, nil, fmt.Errorf("failed to lock vehicle row: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to lock vehicle row: %w", err)
 	}
 
-	// 2. Check if this vehicle has any previous location history (to identify first update)
-	var hasHistory bool
-	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM vehicle_locations WHERE vehicle_id = $1)", vehicleID).Scan(&hasHistory)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to check location history: %w", err)
+	// 2. Read the previous canonical location. This also identifies the first update
+	// and lets the POST response use the same ordering as the GET endpoint.
+	var latestLocation *model.VehicleLocation
+	var previousLocation model.VehicleLocation
+	previousLocation.VehicleID = vehicleID
+	err = tx.QueryRow(ctx, `
+		SELECT id, latitude, longitude, recorded_at, created_at
+		FROM vehicle_locations
+		WHERE vehicle_id = $1
+		ORDER BY recorded_at DESC, id DESC
+		LIMIT 1
+	`, vehicleID).Scan(&previousLocation.ID, &previousLocation.Latitude, &previousLocation.Longitude, &previousLocation.RecordedAt, &previousLocation.CreatedAt)
+	if err == nil {
+		latestLocation = &previousLocation
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil, fmt.Errorf("failed to query previous latest location: %w", err)
+	}
+	hasHistory := latestLocation != nil
+	staleUpdate := latestLocation != nil && recordedAt.Before(latestLocation.RecordedAt)
+
+	insertLocation := func() error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO vehicle_locations (vehicle_id, point, latitude, longitude, recorded_at, created_at)
+			VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), $4, $5, $6, NOW())
+		`, vehicleID, lng, lat, lat, lng, recordedAt)
+		return err
+	}
+
+	if staleUpdate {
+		// Historical pings remain in the audit log, but they cannot change live state.
+		if err := insertLocation(); err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to insert historical vehicle location: %w", err)
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT g.id, g.name, g.category
+			FROM vehicle_geofence_state s
+			JOIN geofences g ON g.id = s.geofence_id
+			WHERE s.vehicle_id = $1
+			ORDER BY g.name ASC
+		`, vehicleID)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to query current geofences for historical update: %w", err)
+		}
+		currentGeofences := make([]model.CurrentGeofenceStatus, 0)
+		for rows.Next() {
+			var geofence model.CurrentGeofenceStatus
+			if err := rows.Scan(&geofence.GeofenceID, &geofence.GeofenceName, &geofence.Category); err != nil {
+				rows.Close()
+				return nil, nil, nil, fmt.Errorf("failed to scan current geofence for historical update: %w", err)
+			}
+			geofence.Status = "inside"
+			currentGeofences = append(currentGeofences, geofence)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, nil, nil, fmt.Errorf("failed to read current geofences for historical update: %w", err)
+		}
+		rows.Close()
+
+		if err := tx.Commit(ctx); err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to commit historical location update: %w", err)
+		}
+		return currentGeofences, nil, latestLocation, nil
 	}
 
 	// 3. Query all geofences covering the new point using ST_Covers (boundary points are inside)
@@ -71,7 +136,7 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 	`
 	rows, err := tx.Query(ctx, geofenceQuery, lng, lat)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to query covering geofences: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to query covering geofences: %w", err)
 	}
 	defer rows.Close()
 
@@ -80,20 +145,20 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 	for rows.Next() {
 		var cg containingGeofence
 		if err := rows.Scan(&cg.ID, &cg.Name, &cg.Category); err != nil {
-			return nil, nil, fmt.Errorf("failed to scan covering geofence: %w", err)
+			return nil, nil, nil, fmt.Errorf("failed to scan covering geofence: %w", err)
 		}
 		currentGeos = append(currentGeos, cg)
 		currentMap[cg.ID] = cg
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("error during covering geofence iteration: %w", err)
+		return nil, nil, nil, fmt.Errorf("error during covering geofence iteration: %w", err)
 	}
 	rows.Close()
 
 	// 4. Retrieve vehicle's previous geofence state
 	stateRows, err := tx.Query(ctx, "SELECT geofence_id, entered_at FROM vehicle_geofence_state WHERE vehicle_id = $1", vehicleID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to query vehicle geofence state: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to query vehicle geofence state: %w", err)
 	}
 	defer stateRows.Close()
 
@@ -102,12 +167,12 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 		var gid string
 		var enteredAt time.Time
 		if err := stateRows.Scan(&gid, &enteredAt); err != nil {
-			return nil, nil, fmt.Errorf("failed to scan previous state: %w", err)
+			return nil, nil, nil, fmt.Errorf("failed to scan previous state: %w", err)
 		}
 		previousMap[gid] = enteredAt
 	}
 	if err := stateRows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("error during previous state iteration: %w", err)
+		return nil, nil, nil, fmt.Errorf("error during previous state iteration: %w", err)
 	}
 	stateRows.Close()
 
@@ -116,14 +181,32 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 	if !hasHistory {
 		// First location update establishes baseline.
 		// Requirement: Do not generate entry or exit events on the first update.
-		// Insert all current geofences into vehicle_geofence_state with entered_at = recordedAt.
+		// Reconcile state without events in case location history was reset independently.
+		var exitedIDs []string
+		for gid := range previousMap {
+			if _, exists := currentMap[gid]; !exists {
+				exitedIDs = append(exitedIDs, gid)
+			}
+		}
+		if len(exitedIDs) > 0 {
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM vehicle_geofence_state
+				WHERE vehicle_id = $1 AND geofence_id = ANY($2)
+			`, vehicleID, exitedIDs); err != nil {
+				return nil, nil, nil, fmt.Errorf("failed to reconcile baseline geofence state: %w", err)
+			}
+		}
+
 		for _, cg := range currentGeos {
+			if _, exists := previousMap[cg.ID]; exists {
+				continue
+			}
 			_, err := tx.Exec(ctx, `
 				INSERT INTO vehicle_geofence_state (vehicle_id, geofence_id, entered_at)
 				VALUES ($1, $2, $3)
 			`, vehicleID, cg.ID, recordedAt)
 			if err != nil {
-				return nil, nil, fmt.Errorf("failed to insert initial geofence state: %w", err)
+				return nil, nil, nil, fmt.Errorf("failed to insert initial geofence state: %w", err)
 			}
 		}
 	} else {
@@ -150,7 +233,7 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 				WHERE vehicle_id = $1 AND geofence_id = ANY($2)
 			`, vehicleID, exitedIDs)
 			if err != nil {
-				return nil, nil, fmt.Errorf("failed to delete exited geofence state: %w", err)
+				return nil, nil, nil, fmt.Errorf("failed to delete exited geofence state: %w", err)
 			}
 
 			// Record exit violations
@@ -169,7 +252,7 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 					VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
 				`, viol.ID, viol.VehicleID, viol.GeofenceID, viol.EventType, viol.Latitude, viol.Longitude, viol.Timestamp)
 				if err != nil {
-					return nil, nil, fmt.Errorf("failed to record exit violation: %w", err)
+					return nil, nil, nil, fmt.Errorf("failed to record exit violation: %w", err)
 				}
 				generatedViolations = append(generatedViolations, viol)
 			}
@@ -183,7 +266,7 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 					VALUES ($1, $2, $3)
 				`, vehicleID, gid, recordedAt)
 				if err != nil {
-					return nil, nil, fmt.Errorf("failed to insert entered geofence state: %w", err)
+					return nil, nil, nil, fmt.Errorf("failed to insert entered geofence state: %w", err)
 				}
 
 				// Record entry violations
@@ -201,7 +284,7 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 					VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
 				`, viol.ID, viol.VehicleID, viol.GeofenceID, viol.EventType, viol.Latitude, viol.Longitude, viol.Timestamp)
 				if err != nil {
-					return nil, nil, fmt.Errorf("failed to record entry violation: %w", err)
+					return nil, nil, nil, fmt.Errorf("failed to record entry violation: %w", err)
 				}
 				generatedViolations = append(generatedViolations, viol)
 			}
@@ -209,18 +292,21 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 	}
 
 	// 5. Store location in vehicle_locations history
-	locationInsertQuery := `
-		INSERT INTO vehicle_locations (vehicle_id, point, latitude, longitude, recorded_at, created_at)
-		VALUES ($1, ST_SetSRID(ST_MakePoint($2, $3), 4326), $4, $5, $6, NOW())
-	`
-	_, err = tx.Exec(ctx, locationInsertQuery, vehicleID, lng, lat, lat, lng, recordedAt)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to insert vehicle location: %w", err)
+	if err := insertLocation(); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to insert vehicle location: %w", err)
+	}
+	if latestLocation == nil || !recordedAt.Before(latestLocation.RecordedAt) {
+		latestLocation = &model.VehicleLocation{
+			VehicleID:  vehicleID,
+			Latitude:   lat,
+			Longitude:  lng,
+			RecordedAt: recordedAt,
+		}
 	}
 
 	// 6. Commit transaction atomically
 	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, fmt.Errorf("failed to commit location update transaction: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to commit location update transaction: %w", err)
 	}
 
 	// Format current geofences for POST /vehicles/location response
@@ -230,10 +316,11 @@ func (r *postgresLocationRepository) UpdateLocation(ctx context.Context, vehicle
 			GeofenceID:   cg.ID,
 			GeofenceName: cg.Name,
 			Status:       "inside",
+			Category:     cg.Category,
 		}
 	}
 
-	return responseStatuses, generatedViolations, nil
+	return responseStatuses, generatedViolations, latestLocation, nil
 }
 
 func (r *postgresLocationRepository) GetVehicleLocation(ctx context.Context, vehicleID string) (string, *model.VehicleLocation, []model.CurrentGeofenceStatus, error) {

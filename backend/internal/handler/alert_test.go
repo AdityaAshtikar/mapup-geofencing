@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"mapup-geofencing/internal/apperror"
@@ -49,7 +50,12 @@ func TestAlertConfigureStatusAndTimeNS(t *testing.T) {
 			if input.GeofenceID != "geo_1" || input.VehicleID != nil || input.EventType != "entry" {
 				t.Fatalf("unexpected configure input: %+v", input)
 			}
-			return &service.ConfigureAlertOutput{AlertID: "alert_1", GeofenceID: "geo_1", EventType: "entry", Status: "active"}, nil
+			vehicleNumber := "TRUCK-A"
+			return &service.ConfigureAlertOutput{
+				AlertID: "alert_1", GeofenceID: "geo_1", GeofenceName: "Depot",
+				VehicleID: nil, VehicleNumber: &vehicleNumber, EventType: "entry", Status: "active",
+				CreatedAt: time.Date(2025, 1, 15, 9, 15, 0, 0, time.UTC),
+			}, nil
 		},
 	}
 	h := handler.NewAlertHandler(fake)
@@ -60,6 +66,15 @@ func TestAlertConfigureStatusAndTimeNS(t *testing.T) {
 		t.Fatalf("expected 201, got %d", response.Code)
 	}
 	hasTimeNS(t, response.Body.Bytes())
+	var payload map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"geofence_name", "vehicle_number", "created_at"} {
+		if _, ok := payload[field]; !ok {
+			t.Errorf("expected canonical alert field %q", field)
+		}
+	}
 }
 
 func TestAlertConfigureErrorStatusesHaveTimeNS(t *testing.T) {

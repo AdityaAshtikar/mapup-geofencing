@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleMarker, MapContainer, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
+import { updateGeofenceCaches } from "../lib/queryCacheWrites.mjs";
 import type { Coordinate, CreateGeofenceRequest, Geofence, GeofenceCategory } from "../types/api";
 
 const categories: { value: GeofenceCategory; label: string; color: string }[] = [
@@ -207,7 +208,7 @@ export function GeofencesPage() {
       setCategory("");
       setPoints([]);
       setFinished(false);
-      await queryClient.invalidateQueries({ queryKey: ["geofences"] });
+      await updateGeofenceCaches(queryClient, created);
     },
     onError: (error) => {
       setSuccessMessage("");

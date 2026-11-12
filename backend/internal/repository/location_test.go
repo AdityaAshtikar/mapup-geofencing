@@ -14,6 +14,7 @@ import (
 	"mapup-geofencing/internal/id"
 	"mapup-geofencing/internal/model"
 	"mapup-geofencing/internal/repository"
+	"mapup-geofencing/internal/service"
 )
 
 func setupTestDB(t *testing.T) *pgxpool.Pool {
@@ -389,8 +390,17 @@ func TestVehicleLocationIsolationIntegration(t *testing.T) {
 	if _, _, err := locationRepo.UpdateLocation(ctx, secondID, -70.0, -170.0, secondInitialTimestamp); err != nil {
 		t.Fatalf("failed to set second vehicle's initial location: %v", err)
 	}
-	if _, _, err := locationRepo.UpdateLocation(ctx, secondID, -71.0, -171.0, secondUpdatedTimestamp); err != nil {
+	if _, _, canonicalLocation, err := locationRepo.UpdateLocationWithCurrent(ctx, secondID, -71.0, -171.0, secondUpdatedTimestamp); err != nil {
 		t.Fatalf("failed to update second vehicle's location: %v", err)
+	} else if canonicalLocation == nil || canonicalLocation.Latitude != -71.0 || canonicalLocation.Longitude != -171.0 || !canonicalLocation.RecordedAt.Equal(secondUpdatedTimestamp) {
+		t.Fatalf("POST-style update result did not return the new canonical location: %+v", canonicalLocation)
+	}
+
+	olderTimestamp := firstTimestamp
+	if _, _, canonicalLocation, err := locationRepo.UpdateLocationWithCurrent(ctx, secondID, -72.0, -172.0, olderTimestamp); err != nil {
+		t.Fatalf("failed to persist an older second-vehicle location event: %v", err)
+	} else if canonicalLocation == nil || canonicalLocation.Latitude != -71.0 || canonicalLocation.Longitude != -171.0 || !canonicalLocation.RecordedAt.Equal(secondUpdatedTimestamp) {
+		t.Fatalf("older update regressed the canonical location returned by POST: %+v", canonicalLocation)
 	}
 
 	_, firstLocation, _, err := locationRepo.GetVehicleLocation(ctx, firstID)
@@ -407,5 +417,168 @@ func TestVehicleLocationIsolationIntegration(t *testing.T) {
 	}
 	if secondLocation == nil || secondLocation.Latitude != -71.0 || secondLocation.Longitude != -171.0 || !secondLocation.RecordedAt.Equal(secondUpdatedTimestamp) {
 		t.Fatalf("second vehicle's latest location or timestamp was not updated independently: %+v", secondLocation)
+	}
+}
+
+func TestHistoricalLocationDoesNotChangeCurrentStateIntegration(t *testing.T) {
+	pool := setupTestDB(t)
+	if pool == nil {
+		return
+	}
+	t.Cleanup(pool.Close)
+
+	ctx := context.Background()
+	vehicleID := id.NewVehicleID()
+	geofenceID := id.NewGeofenceID()
+	vehicleRepo := repository.NewVehicleRepository(pool)
+	geofenceRepo := repository.NewGeofenceRepository(pool)
+	locationRepo := repository.NewLocationRepository(pool)
+	alertRepo := repository.NewAlertRepository(pool)
+	publisher := &checkingPublisher{pool: pool, checks: make(chan bool, 2), events: make(chan model.AlertEvent, 2)}
+	alertManager := service.NewAlertService(alertRepo, repository.NewViolationRepository(pool), publisher)
+	locationService := service.NewLocationService(locationRepo, alertManager)
+
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM vehicles WHERE id = $1", vehicleID); err != nil {
+			t.Errorf("failed to clean up historical-location test vehicle: %v", err)
+		}
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM geofences WHERE id = $1", geofenceID); err != nil {
+			t.Errorf("failed to clean up historical-location test geofence: %v", err)
+		}
+	})
+	t.Cleanup(alertManager.Close)
+
+	vehicle := &model.Vehicle{
+		ID: vehicleID, VehicleNumber: "TEST-HISTORY-" + vehicleID,
+		DriverName: "Historical Update Driver", VehicleType: "truck", Phone: "+1234567890",
+		Status: model.VehicleStatusActive, CreatedAt: time.Now().UTC(),
+	}
+	if err := vehicleRepo.Create(ctx, vehicle); err != nil {
+		t.Fatalf("failed to create historical-location test vehicle: %v", err)
+	}
+	geofence := &model.Geofence{
+		ID: geofenceID, Name: "Historical Update Zone " + geofenceID,
+		Description: "Fixture for stale historical updates", Category: model.CategoryDeliveryZone,
+		Coordinates: [][]float64{{40, -100}, {41, -100}, {41, -99}, {40, -99}, {40, -100}},
+		CreatedAt:   time.Now().UTC(),
+	}
+	if err := geofenceRepo.Create(ctx, geofence); err != nil {
+		t.Fatalf("failed to create historical-location test geofence: %v", err)
+	}
+	vehicleIDForRule := vehicleID
+	if _, err := alertRepo.Create(ctx, &model.AlertRule{
+		ID: id.NewAlertID(), GeofenceID: geofenceID, VehicleID: &vehicleIDForRule,
+		EventType: model.EventTypeExit, Status: "active", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("failed to create exit alert rule: %v", err)
+	}
+
+	currentTimestamp := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	inside := service.UpdateLocationInput{
+		VehicleID: vehicleID, Latitude: 40.5, Longitude: -99.5,
+		Timestamp: currentTimestamp.Format(time.RFC3339),
+	}
+	first, err := locationService.UpdateLocation(ctx, inside)
+	if err != nil {
+		t.Fatalf("failed to establish current in-geofence location: %v", err)
+	}
+	if len(first.Violations) != 0 || len(first.CurrentGeofences) != 1 || first.CurrentGeofences[0].GeofenceID != geofenceID {
+		t.Fatalf("expected first update to establish an inside baseline without violations, got %+v", first)
+	}
+
+	staleTimestamp := currentTimestamp.Add(-time.Hour)
+	stale, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{
+		VehicleID: vehicleID, Latitude: 45, Longitude: -90,
+		Timestamp: staleTimestamp.Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("failed to persist stale historical update: %v", err)
+	}
+	if len(stale.Violations) != 0 {
+		t.Fatalf("stale update generated violations: %+v", stale.Violations)
+	}
+	if stale.CurrentLocation == nil || stale.CurrentLocation.Latitude != 40.5 || stale.CurrentLocation.Longitude != -99.5 {
+		t.Fatalf("stale POST response did not return the canonical current location: %+v", stale.CurrentLocation)
+	}
+	postTimestamp, err := time.Parse(time.RFC3339, stale.CurrentLocation.Timestamp)
+	if err != nil {
+		t.Fatalf("POST current_location timestamp is not RFC3339: %v", err)
+	}
+	if !strings.HasSuffix(stale.CurrentLocation.Timestamp, "Z") {
+		t.Fatalf("POST current_location timestamp should be UTC with a Z suffix, got %q", stale.CurrentLocation.Timestamp)
+	}
+	if !postTimestamp.Equal(currentTimestamp) {
+		t.Fatalf("POST current_location timestamp changed the instant: got %v, want %v", postTimestamp, currentTimestamp)
+	}
+	if len(stale.CurrentGeofences) != 1 || stale.CurrentGeofences[0].GeofenceID != geofenceID {
+		t.Fatalf("stale POST response changed current memberships: %+v", stale.CurrentGeofences)
+	}
+
+	var staleHistoryCount, violationCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM vehicle_locations WHERE vehicle_id = $1 AND recorded_at = $2`, vehicleID, staleTimestamp).Scan(&staleHistoryCount); err != nil {
+		t.Fatalf("failed to count stored stale location history: %v", err)
+	}
+	if staleHistoryCount != 1 {
+		t.Fatalf("expected stale location to remain in history once, got %d rows", staleHistoryCount)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM violations WHERE vehicle_id = $1`, vehicleID).Scan(&violationCount); err != nil {
+		t.Fatalf("failed to count violations after stale update: %v", err)
+	}
+	if violationCount != 0 {
+		t.Fatalf("stale update generated %d persisted violations", violationCount)
+	}
+
+	getOutput, err := locationService.GetVehicleLocation(ctx, vehicleID)
+	if err != nil {
+		t.Fatalf("failed to read current location after stale update: %v", err)
+	}
+	if getOutput.CurrentLocation == nil || getOutput.CurrentLocation.Latitude != stale.CurrentLocation.Latitude || getOutput.CurrentLocation.Longitude != stale.CurrentLocation.Longitude {
+		t.Fatalf("GET location disagreed with the stale POST response: %+v", getOutput.CurrentLocation)
+	}
+	getTimestamp, err := time.Parse(time.RFC3339, getOutput.CurrentLocation.Timestamp)
+	if err != nil {
+		t.Fatalf("GET current_location timestamp is not RFC3339: %v", err)
+	}
+	if !strings.HasSuffix(getOutput.CurrentLocation.Timestamp, "Z") {
+		t.Fatalf("GET current_location timestamp should be UTC with a Z suffix, got %q", getOutput.CurrentLocation.Timestamp)
+	}
+	if !getTimestamp.Equal(postTimestamp) || !getTimestamp.Equal(currentTimestamp) {
+		t.Fatalf("GET and POST timestamps disagree: GET=%v POST=%v want=%v", getTimestamp, postTimestamp, currentTimestamp)
+	}
+	if len(getOutput.CurrentGeofences) != len(stale.CurrentGeofences) || len(getOutput.CurrentGeofences) != 1 || getOutput.CurrentGeofences[0].GeofenceID != stale.CurrentGeofences[0].GeofenceID {
+		t.Fatalf("GET memberships disagreed with stale POST response: GET=%+v POST=%+v", getOutput.CurrentGeofences, stale.CurrentGeofences)
+	}
+	select {
+	case event := <-publisher.events:
+		t.Fatalf("stale update generated an alert event: %+v", event)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Simulate a scoped history reset while active membership rows remain. The next
+	// location establishes a fresh baseline and reconciles state without emitting events.
+	if _, err := pool.Exec(ctx, `DELETE FROM vehicle_locations WHERE vehicle_id = $1`, vehicleID); err != nil {
+		t.Fatalf("failed to reset only the test vehicle's location history: %v", err)
+	}
+	resetMembershipsBeforeReset, resetBaseline, err := locationRepo.UpdateLocation(ctx, vehicleID, 45, -90, currentTimestamp.Add(time.Second))
+	if err != nil {
+		t.Fatalf("first update after scoped history reset failed: %v", err)
+	}
+	if len(resetMembershipsBeforeReset) != 0 || len(resetBaseline) != 0 {
+		t.Fatalf("first update after history reset should establish the outside baseline without transition events: memberships=%+v violations=%+v", resetMembershipsBeforeReset, resetBaseline)
+	}
+	_, resetLocation, resetMemberships, err := locationRepo.GetVehicleLocation(ctx, vehicleID)
+	if err != nil {
+		t.Fatalf("failed to verify post-reset baseline: %v", err)
+	}
+	if resetLocation == nil || resetLocation.Latitude != 45 || resetLocation.Longitude != -90 || len(resetMemberships) != 0 {
+		t.Fatalf("post-reset baseline did not reconcile current location and membership: location=%+v memberships=%+v", resetLocation, resetMemberships)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM violations WHERE vehicle_id = $1`, vehicleID).Scan(&violationCount); err != nil {
+		t.Fatalf("failed to count violations after reset baseline: %v", err)
+	}
+	if violationCount != 0 {
+		t.Fatalf("history reset baseline generated %d violations", violationCount)
 	}
 }

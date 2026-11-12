@@ -92,26 +92,30 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	alertRepo := repository.NewAlertRepository(pool)
 	globalEntry := &model.AlertRule{ID: id.NewAlertID(), GeofenceID: geofenceID, EventType: "entry", Status: "active", CreatedAt: time.Now().UTC()}
 	specificBoth := &model.AlertRule{ID: id.NewAlertID(), GeofenceID: geofenceID, VehicleID: &vehicleID, EventType: "both", Status: "active", CreatedAt: time.Now().UTC()}
-	if err := alertRepo.Create(ctx, globalEntry); err != nil {
+	createdRule, err := alertRepo.Create(ctx, globalEntry)
+	if err != nil {
 		t.Fatalf("failed to create all-vehicle alert rule: %v", err)
 	}
-	if err := alertRepo.Create(ctx, specificBoth); err != nil {
+	if createdRule.GeofenceName == "" || createdRule.CreatedAt.IsZero() || createdRule.VehicleID != nil || createdRule.VehicleNumber != nil {
+		t.Fatalf("alert create did not return its canonical joined rule data: %+v", createdRule)
+	}
+	if _, err := alertRepo.Create(ctx, specificBoth); err != nil {
 		t.Fatalf("failed to create vehicle alert rule: %v", err)
 	}
 	for _, rule := range []*model.AlertRule{
 		{ID: id.NewAlertID(), GeofenceID: transitionSourceGeofenceID, VehicleID: &transitionVehicleID, EventType: "exit", Status: "active", CreatedAt: time.Now().UTC()},
 		{ID: id.NewAlertID(), GeofenceID: transitionGeofenceID, VehicleID: &transitionVehicleID, EventType: "entry", Status: "active", CreatedAt: time.Now().UTC()},
 	} {
-		if err := alertRepo.Create(ctx, rule); err != nil {
+		if _, err := alertRepo.Create(ctx, rule); err != nil {
 			t.Fatalf("failed to create direct-transition alert rule: %v", err)
 		}
 	}
 	duplicate := &model.AlertRule{ID: id.NewAlertID(), GeofenceID: geofenceID, EventType: "entry", Status: "active", CreatedAt: time.Now().UTC()}
-	if err := alertRepo.Create(ctx, duplicate); err != apperror.ErrDuplicateAlertRule {
+	if _, err := alertRepo.Create(ctx, duplicate); err != apperror.ErrDuplicateAlertRule {
 		t.Fatalf("expected duplicate rule conflict, got %v", err)
 	}
 	missing := &model.AlertRule{ID: id.NewAlertID(), GeofenceID: "geo_missing", EventType: "entry", Status: "active", CreatedAt: time.Now().UTC()}
-	if err := alertRepo.Create(ctx, missing); err != apperror.ErrNotFound {
+	if _, err := alertRepo.Create(ctx, missing); err != apperror.ErrNotFound {
 		t.Fatalf("expected missing geofence reference error, got %v", err)
 	}
 
@@ -143,7 +147,10 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	t.Cleanup(manager.Close)
 	locationRepo := repository.NewLocationRepository(pool)
 	locationService := service.NewLocationService(locationRepo, manager)
-	baseTime := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	// Keep every derived GPS event timestamp in the past, including the later
+	// direct-transition updates, so these fixtures exercise location logic rather
+	// than the API's future-timestamp validation.
+	baseTime := time.Now().UTC().Add(-15 * time.Minute).Truncate(time.Second)
 
 	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: 5, Longitude: 5, Timestamp: baseTime.Format(time.RFC3339)}); err != nil {
 		t.Fatalf("failed to establish baseline outside geofence: %v", err)

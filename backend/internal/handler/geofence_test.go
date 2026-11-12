@@ -39,9 +39,13 @@ func TestGeofenceHandlerCreateSuccess(t *testing.T) {
 	mockSvc := &mockGeofenceService{
 		createFunc: func(ctx context.Context, input service.CreateGeofenceInput) (*service.CreateGeofenceOutput, error) {
 			return &service.CreateGeofenceOutput{
-				ID:     "geo_123",
-				Name:   input.Name,
-				Status: "active",
+				ID:          "geo_123",
+				Name:        input.Name,
+				Description: input.Description,
+				Coordinates: input.Coordinates,
+				Category:    input.Category,
+				CreatedAt:   time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC),
+				Status:      "active",
 			}, nil
 		},
 	}
@@ -83,6 +87,11 @@ func TestGeofenceHandlerCreateSuccess(t *testing.T) {
 	}
 	if res["status"] != "active" {
 		t.Errorf("expected status active, got %v", res["status"])
+	}
+	for _, field := range []string{"description", "coordinates", "category", "created_at"} {
+		if _, ok := res[field]; !ok {
+			t.Errorf("expected canonical geofence field %q", field)
+		}
 	}
 	if _, ok := res["time_ns"]; !ok {
 		t.Error("expected time_ns in response")

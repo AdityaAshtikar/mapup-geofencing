@@ -41,7 +41,11 @@ func TestVehicleHandlerRegisterSuccess(t *testing.T) {
 			return &service.RegisterVehicleOutput{
 				ID:            "veh_456",
 				VehicleNumber: input.VehicleNumber,
+				DriverName:    input.DriverName,
+				VehicleType:   input.VehicleType,
+				Phone:         input.Phone,
 				Status:        "active",
+				CreatedAt:     time.Date(2025, 1, 15, 9, 0, 0, 0, time.UTC),
 			}, nil
 		},
 	}
@@ -78,6 +82,11 @@ func TestVehicleHandlerRegisterSuccess(t *testing.T) {
 	}
 	if res["status"] != "active" {
 		t.Errorf("expected status active, got %v", res["status"])
+	}
+	for _, field := range []string{"driver_name", "vehicle_type", "phone", "created_at"} {
+		if _, ok := res[field]; !ok {
+			t.Errorf("expected canonical registration field %q", field)
+		}
 	}
 	if _, ok := res["time_ns"]; !ok {
 		t.Error("expected time_ns in response")

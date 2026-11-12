@@ -41,6 +41,11 @@ func TestLocationHandlerUpdateSuccess(t *testing.T) {
 			return &service.UpdateLocationOutput{
 				VehicleID:       input.VehicleID,
 				LocationUpdated: true,
+				CurrentLocation: &service.CurrentLocationInfo{
+					Latitude:  input.Latitude,
+					Longitude: input.Longitude,
+					Timestamp: input.Timestamp,
+				},
 				CurrentGeofences: []model.CurrentGeofenceStatus{
 					{
 						GeofenceID:   "geo_123",
@@ -81,6 +86,10 @@ func TestLocationHandlerUpdateSuccess(t *testing.T) {
 	}
 	if res["location_updated"] != true {
 		t.Errorf("expected location_updated true, got %v", res["location_updated"])
+	}
+	location, ok := res["current_location"].(map[string]any)
+	if !ok || location["latitude"] != body.Latitude || location["longitude"] != body.Longitude || location["timestamp"] != body.Timestamp {
+		t.Errorf("expected canonical current_location fields in response, got %v", res["current_location"])
 	}
 	if _, ok := res["time_ns"]; !ok {
 		t.Error("expected time_ns in response")

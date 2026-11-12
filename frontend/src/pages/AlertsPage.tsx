@@ -8,6 +8,7 @@ import { rememberLiveEvent, savedNotificationPreference, showDesktopAlert } from
 import { ALERT_PAGE_SIZE, pageItems } from "../lib/pagination.mjs";
 import { formatLocalTimestamp } from "../lib/formatTimestamp.mjs";
 import { enqueueAlertToast, removeAlertToast } from "../lib/toastQueue.mjs";
+import { updateAlertCaches } from "../lib/queryCacheWrites.mjs";
 import type { AlertEvent, AlertEventType, AlertRule, ConfigureAlertRequest, GeofenceCategory } from "../types/api";
 import type { Geofence, Vehicle } from "../types/api";
 
@@ -235,7 +236,7 @@ export function AlertsPage() {
       setFormGeofenceId("");
       setFormVehicleId("");
       setEventType("");
-      await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+      await updateAlertCaches(queryClient, created);
     },
     onError: (error) => {
       setSuccessMessage("");

@@ -1,16 +1,18 @@
-export function resetLocationFormOnVehicleSwitch(currentVehicleId, nextVehicleId, nextTimestamp) {
+export function resetLocationFormOnVehicleSwitch(currentVehicleId, nextVehicleId) {
   if (currentVehicleId === nextVehicleId) return null;
   return {
     latitude: "",
     longitude: "",
-    timestamp: nextTimestamp,
     proposedLocation: null,
     locationUpdate: null,
     locationError: "",
   };
 }
-
-export function isFutureLocationTimestamp(timestamp, now = Date.now()) {
-  const parsedTimestamp = new Date(timestamp).getTime();
-  return Number.isFinite(parsedTimestamp) && parsedTimestamp > now;
+export function createLocationUpdateRequest(vehicleId, latitude, longitude, submittedAt = new Date()) {
+  return {
+    vehicle_id: vehicleId,
+    latitude,
+    longitude,
+    timestamp: submittedAt.toISOString(),
+  };
 }
