@@ -8,33 +8,26 @@ A full-stack vehicle geofencing system. Users can draw geofence polygons, regist
 
 - **React + TypeScript frontend** with Vite, React Router, TanStack Query, Tailwind CSS, and Leaflet.
 - **Go REST and WebSocket backend** organized into handlers, services, repositories, models, and validation.
-- **PostgreSQL + PostGIS** stores vehicles, closed geofence polygons, location history, memberships, alert rules, and durable violations.
-- **Docker Compose** runs the local development/test stack. Production uses a container backend, managed PostGIS database, and static frontend hosting; see [SETUP.md](SETUP.md).
+- **PostgreSQL + PostGIS** stores vehicles, closed geofence polygons, location history, memberships, alert rules, and durable violations. PostGIS evaluates polygon containment and the backend persists transitions transactionally.
+- **Asynchronous alerts** match committed violations against configured rules (with automatic restricted-zone alerts) and publish through a concurrency-safe WebSocket hub.
+- **Docker Compose** runs the isolated local development and test databases. Production uses Render for the container backend and PostGIS database, Vercel for the frontend, and Docker Hub for the backend image repository; see [SETUP.md](SETUP.md).
 
-Location transitions are persisted transactionally. Configured matching alerts are published after commit through the WebSocket hub. API polygon coordinates use `[latitude, longitude]`; PostGIS geometry uses `[longitude, latitude]` after an explicit conversion.
+The flow is: location request validation, transactional location and geofence-state update, violation persistence, asynchronous alert-rule matching, WebSocket publication, and frontend live-feed display. API polygon coordinates use `[latitude, longitude]`; PostGIS geometry uses `[longitude, latitude]` after an explicit conversion. The first location establishes a baseline and does not emit a transition.
 
 ## Technology stack
 
 Go 1.25 · Chi · pgx · PostgreSQL 16/PostGIS · Gorilla WebSocket · React · TypeScript · Vite · TanStack Query · Tailwind CSS · Leaflet · Docker Compose
 
-## Screenshots
-
-Add screenshots of the dashboard, geofence editor, vehicle page, live alerts, and violation history before submission.
-
-- Dashboard: _Screenshot pending._
-- Geofence management: _Screenshot pending._
-- Vehicles: _Screenshot pending._
-- Live alerts and violation history: _Screenshots pending._
-
 ## Deployment links
 
-- **Frontend:** _Not deployed yet — add the production URL after verification._
-- **Backend API:** _Not deployed yet — add the production URL after verification._
-- **Walkthrough video (30–45 minutes):** _Add the unlisted video link before submission._
+- **Frontend:** [https://mapup-geofencing.vercel.app](https://mapup-geofencing.vercel.app)
+- **Backend API:** [https://mapup-geofencing-api.onrender.com](https://mapup-geofencing-api.onrender.com)
+- **Backend image repository:** [Docker Hub](https://hub.docker.com/r/adityaashtikar/mapup-geofencing-backend) (choose a verified tag from the repository; no tag is asserted here).
+- **Walkthrough video (30–45 minutes):** _Placeholder — upload the video and replace this text with its unlisted link._
 
 ## Setup
 
-See [SETUP.md](SETUP.md) for prerequisites, local startup, test database setup, API overview, and production deployment instructions.
+See [SETUP.md](SETUP.md) for prerequisites, local startup, isolated test database setup, PowerShell API examples, frontend usage, architecture, and production configuration.
 
 ---
 
