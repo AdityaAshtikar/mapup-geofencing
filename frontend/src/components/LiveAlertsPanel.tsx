@@ -69,7 +69,7 @@ export function LiveAlertsPanel({ collapsed, onCollapsedChange }: {
 
   return (
     <>
-      <aside aria-label="Live Alerts panel" className={`fixed bottom-0 right-0 top-[69px] z-30 hidden flex-col border-l border-slate-200 bg-white xl:flex ${collapsed ? "w-[52px]" : "w-[320px] 2xl:w-[350px]"} transition-[width] duration-200`}>
+      <aside aria-label="Live Alerts panel" className={`fixed inset-y-0 right-0 z-30 hidden flex-col border-l border-slate-200 bg-white xl:flex ${collapsed ? "w-[52px]" : "w-[320px] 2xl:w-[350px]"} transition-[width] duration-200`}>
         <div className={`flex min-h-[64px] items-center border-b border-slate-100 ${collapsed ? "justify-center px-1.5" : "gap-2 px-4"}`}>
           {!collapsed && <div className="flex min-w-0 flex-1 items-center gap-2">
             <h2 className="shrink-0 text-sm font-semibold text-slate-900">Live Alerts</h2>

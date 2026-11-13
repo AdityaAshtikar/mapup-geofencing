@@ -9,6 +9,13 @@ const store = createAlertFeedStore({ getWebSocketUrl: () => alertWebSocketUrl(AP
 interface AlertsContextValue extends AlertFeedSnapshot {
   dismissToast(eventId: string): void;
   markRead(): void;
+  recordPendingLocationUpdate(input: {
+    vehicleId: string;
+    latitude: number;
+    longitude: number;
+    timestamp: string;
+  }): string;
+  cancelPendingLocationUpdate(mutationId: string): boolean;
 }
 
 const AlertsContext = createContext<AlertsContextValue | null>(null);
@@ -19,6 +26,8 @@ export function AlertProvider({ children }: { children: ReactNode }) {
     ...snapshot,
     dismissToast: store.dismissToast,
     markRead: store.markRead,
+    recordPendingLocationUpdate: store.recordPendingLocationUpdate,
+    cancelPendingLocationUpdate: store.cancelPendingLocationUpdate,
   }), [snapshot]);
 
   return <AlertsContext.Provider value={value}>{children}</AlertsContext.Provider>;

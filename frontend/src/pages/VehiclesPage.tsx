@@ -8,6 +8,7 @@ import { SearchableSelect } from "../components/SearchableSelect";
 import { createLocationUpdateRequest, resetLocationFormOnVehicleSwitch } from "../lib/vehicleLocationForm.mjs";
 import { updateVehicleListCache, updateVehicleLocationCache } from "../lib/queryCacheWrites.mjs";
 import { handleVehicleLocationSyncMessage } from "../lib/vehicleLocationSync.mjs";
+import { useAlerts } from "../components/AlertProvider";
 import type {
   Coordinate,
   Geofence,
@@ -277,6 +278,7 @@ function MembershipList({
 
 export function VehiclesPage() {
   const queryClient = useQueryClient();
+  const { recordPendingLocationUpdate, cancelPendingLocationUpdate } = useAlerts();
   const [vehicleNumber, setVehicleNumber] = useState("");
   const [driverName, setDriverName] = useState("");
   const [vehicleType, setVehicleType] = useState("");
@@ -374,7 +376,7 @@ export function VehiclesPage() {
   });
 
   const updateLocation = useMutation({
-    mutationFn: (request: UpdateVehicleLocationRequest) => api.updateVehicleLocation(request),
+    mutationFn: ({ request }: { request: UpdateVehicleLocationRequest; mutationId: string }) => api.updateVehicleLocation(request),
     onSuccess: async (result) => {
       setLocationUpdate(result);
       setLocationError("");
@@ -384,7 +386,8 @@ export function VehiclesPage() {
       await updateVehicleLocationCache(queryClient, result, vehicles, geofences);
       announceLocationUpdate(result);
     },
-    onError: (error) => {
+    onError: (error, variables) => {
+      cancelPendingLocationUpdate(variables.mutationId);
       setLocationUpdate(null);
       setLocationError(error instanceof Error ? error.message : "Could not update the vehicle location.");
     },
@@ -445,7 +448,14 @@ export function VehiclesPage() {
       setLocationError("Longitude must be a number between -180 and 180.");
       return;
     }
-    updateLocation.mutate(createLocationUpdateRequest(effectiveSelectedId, lat, lng));
+    const request = createLocationUpdateRequest(effectiveSelectedId, lat, lng);
+    const mutationId = recordPendingLocationUpdate({
+      vehicleId: request.vehicle_id,
+      latitude: request.latitude,
+      longitude: request.longitude,
+      timestamp: request.timestamp,
+    });
+    updateLocation.mutate({ request, mutationId });
   }
 
   function useSelectedCurrentLocation() {

@@ -11,11 +11,20 @@ export interface AlertFeedSnapshot {
   messageWarning: string;
 }
 
+export interface PendingLocationUpdateContext {
+  vehicleId: string;
+  latitude: number;
+  longitude: number;
+  timestamp: string;
+}
+
 export interface AlertFeedStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): AlertFeedSnapshot;
   dismissToast(eventId: string): void;
   markRead(): void;
+  recordPendingLocationUpdate(input: PendingLocationUpdateContext): string;
+  cancelPendingLocationUpdate(mutationId: string): boolean;
 }
 
 export function alertWebSocketUrl(apiBaseUrl: string): string;
@@ -25,5 +34,6 @@ export function createAlertFeedStore(options?: {
   getWebSocketUrl?: () => string;
   schedule?: (callback: () => void, delay: number) => number;
   cancelSchedule?: (timer: number) => void;
-  notify?: (event: AlertEvent) => void;
+  now?: () => number;
+  notify?: (event: AlertEvent) => void | null | Promise<void | null>;
 }): AlertFeedStore;

@@ -1,4 +1,5 @@
-import { rememberLiveEvent, savedNotificationPreference, showDesktopAlert } from "./desktopNotifications.mjs";
+import { rememberLiveEvent, savedNotificationPreference, showDesktopAlertOnce } from "./desktopNotifications.mjs";
+import { createLocationAlertOriginTracker } from "./locationAlertOrigins.mjs";
 import { enqueueAlertToast, removeAlertToast } from "./toastQueue.mjs";
 
 const MAX_LIVE_EVENTS = 50;
@@ -52,7 +53,8 @@ export function createAlertFeedStore({
   getWebSocketUrl,
   schedule = (callback, delay) => globalThis.setTimeout(callback, delay),
   cancelSchedule = (timer) => globalThis.clearTimeout(timer),
-  notify = (event) => showDesktopAlert(event, { enabled: savedNotificationPreference() }),
+  now = () => Date.now(),
+  notify = (event) => showDesktopAlertOnce(event, { enabled: savedNotificationPreference() }),
 } = {}) {
   let snapshot = initialSnapshot;
   let socket = null;
@@ -63,6 +65,7 @@ export function createAlertFeedStore({
   const listeners = new Set();
   const seenEventIds = new Set();
   const toastTimers = new Map();
+  const locationOrigins = createLocationAlertOriginTracker({ now, schedule, cancelSchedule });
 
   function publish(patch) {
     snapshot = { ...snapshot, ...patch };
@@ -90,22 +93,30 @@ export function createAlertFeedStore({
     }
     if (!rememberLiveEvent(seenEventIds, payload.event_id)) return;
 
-    const toastAlerts = enqueueAlertToast(snapshot.toastAlerts, payload);
-    const timer = schedule(() => {
-      toastTimers.delete(payload.event_id);
-      publish({ toastAlerts: removeAlertToast(snapshot.toastAlerts, payload.event_id) });
-    }, TOAST_LIFETIME_MS);
-    toastTimers.set(payload.event_id, timer);
+    const originatingTab = locationOrigins.isOriginatingEvent(payload);
+    let toastAlerts = snapshot.toastAlerts;
+    if (!originatingTab) {
+      toastAlerts = enqueueAlertToast(snapshot.toastAlerts, payload);
+      const timer = schedule(() => {
+        toastTimers.delete(payload.event_id);
+        publish({ toastAlerts: removeAlertToast(snapshot.toastAlerts, payload.event_id) });
+      }, TOAST_LIFETIME_MS);
+      toastTimers.set(payload.event_id, timer);
+    }
     publish({
       messageWarning: "",
       recentAlerts: [payload, ...snapshot.recentAlerts].slice(0, MAX_LIVE_EVENTS),
       toastAlerts,
       unreadCount: snapshot.unreadCount + 1,
     });
-    try {
-      notify(payload);
-    } catch {
-      // Browser notification failures must not interrupt the in-app feed.
+    if (!originatingTab) {
+      try {
+        Promise.resolve(notify(payload)).catch(() => {
+          // Browser notification failures must not interrupt the in-app feed.
+        });
+      } catch {
+        // Browser notification failures must not interrupt the in-app feed.
+      }
     }
   }
 
@@ -172,6 +183,7 @@ export function createAlertFeedStore({
     }
     for (const timer of toastTimers.values()) cancelSchedule(timer);
     toastTimers.clear();
+    locationOrigins.clear();
     reconnectAttempts = 0;
     publish({ connectionState: "disconnected", retryDelay: null, toastAlerts: [] });
   }
@@ -200,6 +212,8 @@ export function createAlertFeedStore({
     subscribe,
     getSnapshot: () => snapshot,
     dismissToast,
+    recordPendingLocationUpdate: locationOrigins.record,
+    cancelPendingLocationUpdate: locationOrigins.cancel,
     markRead: () => {
       if (snapshot.unreadCount > 0) publish({ unreadCount: 0 });
     },

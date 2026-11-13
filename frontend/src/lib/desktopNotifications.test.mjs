@@ -7,6 +7,7 @@ import {
   savedNotificationPreference,
   saveNotificationPreference,
   showDesktopAlert,
+  showDesktopAlertOnce,
 } from "./desktopNotifications.mjs";
 
 const event = {
@@ -59,4 +60,79 @@ test("live event IDs are deduplicated", () => {
   const seen = new Set();
   assert.equal(rememberLiveEvent(seen, event.event_id), true);
   assert.equal(rememberLiveEvent(seen, event.event_id), false);
+});
+
+test("Web Lock notification claims are event-specific and only create one notification", async () => {
+  const activeLocks = new Set();
+  const locks = {
+    async request(name, _options, callback) {
+      if (activeLocks.has(name)) return callback(null);
+      activeLocks.add(name);
+      try { return await callback({ name }); }
+      finally { activeLocks.delete(name); }
+    },
+  };
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const created = [];
+  class FakeNotification { static permission = "granted"; constructor(title) { created.push(title); } }
+
+  const options = { enabled: true, NotificationAPI: FakeNotification, locks, storage, schedule: () => 0 };
+  const results = await Promise.all([
+    showDesktopAlertOnce(event, options),
+    showDesktopAlertOnce(event, options),
+    showDesktopAlertOnce({ ...event, event_id: "evt-2" }, options),
+  ]);
+
+  assert.equal(results.filter(Boolean).length, 2);
+  assert.equal(created.length, 2);
+});
+
+test("a disabled tab does not claim the desktop notification for an eligible tab", async () => {
+  const activeLocks = new Set();
+  const locks = {
+    async request(name, _options, callback) {
+      if (activeLocks.has(name)) return callback(null);
+      activeLocks.add(name);
+      try { return await callback({ name }); }
+      finally { activeLocks.delete(name); }
+    },
+  };
+  const created = [];
+  class FakeNotification { static permission = "granted"; constructor(title) { created.push(title); } }
+  const options = { NotificationAPI: FakeNotification, locks, storage: null };
+
+  assert.equal(await showDesktopAlertOnce(event, { ...options, enabled: false }), null);
+  assert.ok(await showDesktopAlertOnce(event, { ...options, enabled: true }));
+  assert.deepEqual(created, ["Geofence entry"]);
+});
+
+test("localStorage fallback remembers a winner when Web Locks are unavailable", async () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const created = [];
+  class FakeNotification { static permission = "granted"; constructor(title) { created.push(title); } }
+  const options = {
+    enabled: true,
+    NotificationAPI: FakeNotification,
+    locks: null,
+    storage,
+    schedule: () => 0,
+    settle: async () => {},
+  };
+
+  const first = await showDesktopAlertOnce(event, options);
+  const second = await showDesktopAlertOnce(event, options);
+
+  assert.ok(first);
+  assert.equal(second, null);
+  assert.deepEqual(created, ["Geofence entry"]);
 });
