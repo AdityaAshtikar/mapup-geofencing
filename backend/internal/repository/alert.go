@@ -116,13 +116,16 @@ func (r *postgresAlertRepository) MatchingEvents(ctx context.Context, violations
 	JOIN vehicles vh ON vh.id = v.vehicle_id
 	JOIN geofences g ON g.id = v.geofence_id
 	WHERE v.id = ANY($1::text[])
-	  AND EXISTS (
-	      SELECT 1
-	      FROM alert_rules ar
-	      WHERE ar.geofence_id = v.geofence_id
-	        AND ar.status = 'active'
-	        AND (ar.vehicle_id IS NULL OR ar.vehicle_id = v.vehicle_id)
-	        AND (ar.event_type = 'both' OR ar.event_type = v.event_type)
+	  AND (
+	      g.category = 'restricted_zone'
+	      OR EXISTS (
+	          SELECT 1
+	          FROM alert_rules ar
+	          WHERE ar.geofence_id = v.geofence_id
+	            AND ar.status = 'active'
+	            AND (ar.vehicle_id IS NULL OR ar.vehicle_id = v.vehicle_id)
+	            AND (ar.event_type = 'both' OR ar.event_type = v.event_type)
+	      )
 	  )
 	ORDER BY v.timestamp, v.id
 	`, violationIDs)

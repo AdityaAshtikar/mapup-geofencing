@@ -20,7 +20,7 @@ import (
 func setupTestDB(t *testing.T) *pgxpool.Pool {
 	dbURL := os.Getenv("TEST_DATABASE_URL")
 	if dbURL == "" {
-		t.Skip("SKIP: TestLocationIntegration requires TEST_DATABASE_URL pointing to a dedicated PostgreSQL/PostGIS test database (database name must end in _test)")
+		t.Skip("SKIP: PostgreSQL/PostGIS integration test requires TEST_DATABASE_URL pointing to a dedicated test database (database name must end in _test)")
 		return nil
 	}
 
@@ -460,7 +460,7 @@ func TestHistoricalLocationDoesNotChangeCurrentStateIntegration(t *testing.T) {
 	}
 	geofence := &model.Geofence{
 		ID: geofenceID, Name: "Historical Update Zone " + geofenceID,
-		Description: "Fixture for stale historical updates", Category: model.CategoryDeliveryZone,
+		Description: "Fixture for stale historical updates", Category: model.CategoryRestrictedZone,
 		Coordinates: [][]float64{{40, -100}, {41, -100}, {41, -99}, {40, -99}, {40, -100}},
 		CreatedAt:   time.Now().UTC(),
 	}

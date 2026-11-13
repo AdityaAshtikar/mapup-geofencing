@@ -1,5 +1,7 @@
 import { NavLink, Outlet } from "react-router";
 import { Icon, type IconName } from "./Icon";
+import { AlertProvider } from "./AlertProvider";
+import { LiveAlertsPanel } from "./LiveAlertsPanel";
 
 const navigation: { label: string; to: string; icon: IconName; end?: boolean }[] = [
   { label: "Dashboard", to: "/dashboard", icon: "dashboard" },
@@ -28,6 +30,7 @@ function Brand() {
 
 export function AppShell() {
   return (
+    <AlertProvider>
     <div className="min-h-screen bg-[#f5f7fb] text-slate-900">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col bg-[#14243b] text-white lg:flex">
         <Brand />
@@ -45,7 +48,7 @@ export function AppShell() {
         </div>
       </aside>
 
-      <div className="lg:pl-64">
+      <div className="lg:pl-64 xl:pr-[320px] 2xl:pr-[350px]">
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl">
           <div className="mx-auto flex h-[68px] max-w-[1500px] items-center justify-between px-4 sm:px-7">
             <div className="flex items-center gap-3 lg:hidden">
@@ -74,7 +77,9 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+      <LiveAlertsPanel />
     </div>
+    </AlertProvider>
   );
 }
 

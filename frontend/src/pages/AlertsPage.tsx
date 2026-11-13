@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { API_BASE_URL, api } from "../lib/api";
+import { api } from "../lib/api";
 import { ErrorState, LoadingState } from "../components/PageState";
 import { SearchableSelect } from "../components/SearchableSelect";
-import { rememberLiveEvent, savedNotificationPreference, showDesktopAlert } from "../lib/desktopNotifications.mjs";
 import { ALERT_PAGE_SIZE, pageItems } from "../lib/pagination.mjs";
 import { formatLocalTimestamp } from "../lib/formatTimestamp.mjs";
-import { enqueueAlertToast, removeAlertToast } from "../lib/toastQueue.mjs";
+import { alertConfigurationPolicy } from "../lib/alertConfigurationPolicy.mjs";
 import { updateAlertCaches } from "../lib/queryCacheWrites.mjs";
-import type { AlertEvent, AlertEventType, AlertRule, ConfigureAlertRequest, GeofenceCategory } from "../types/api";
+import { AlertConnectionStatus } from "../components/AlertConnectionStatus";
+import { LiveAlertCard } from "../components/LiveAlertCard";
+import { useAlerts } from "../components/AlertProvider";
+import type { AlertEventType, AlertRule, ConfigureAlertRequest, GeofenceCategory } from "../types/api";
 import type { Geofence, Vehicle } from "../types/api";
 
 const eventTypes: { value: AlertEventType; label: string; description: string }[] = [
@@ -34,158 +36,8 @@ const vehicleSearchText = (vehicle: Vehicle) => `${vehicle.vehicle_number} ${veh
 const vehicleValue = (vehicle: Vehicle) => vehicle.id;
 const PAGE_SIZE = ALERT_PAGE_SIZE;
 
-type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
-
-function alertWebSocketUrl(): string {
-  const url = new URL(`${API_BASE_URL}/ws/alerts`);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.toString();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isAlertEvent(value: unknown): value is AlertEvent {
-  if (!isRecord(value) || !isRecord(value.vehicle) || !isRecord(value.geofence) || !isRecord(value.location)) {
-    return false;
-  }
-  const { vehicle, geofence, location } = value;
-  return typeof value.event_id === "string"
-    && value.event_id.length > 0
-    && (value.event_type === "entry" || value.event_type === "exit")
-    && typeof value.timestamp === "string"
-    && !Number.isNaN(Date.parse(value.timestamp))
-    && typeof vehicle.vehicle_id === "string"
-    && typeof vehicle.vehicle_number === "string"
-    && typeof vehicle.driver_name === "string"
-    && typeof geofence.geofence_id === "string"
-    && typeof geofence.geofence_name === "string"
-    && typeof geofence.category === "string"
-    && Object.hasOwn(categoryNames, geofence.category)
-    && typeof location.latitude === "number"
-    && Number.isFinite(location.latitude)
-    && location.latitude >= -90
-    && location.latitude <= 90
-    && typeof location.longitude === "number"
-    && Number.isFinite(location.longitude)
-    && location.longitude >= -180
-    && location.longitude <= 180;
-}
-
-function useAlertNotifications() {
-  const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
-  const [retryDelay, setRetryDelay] = useState<number | null>(null);
-  const [recentAlerts, setRecentAlerts] = useState<AlertEvent[]>([]);
-  const [toastAlerts, setToastAlerts] = useState<{ id: string; event: AlertEvent }[]>([]);
-  const [messageWarning, setMessageWarning] = useState("");
-  const seenEventIds = useRef(new Set<string>());
-  const toastTimers = useRef(new Map<string, number>());
-
-  useEffect(() => {
-    let active = true;
-    let reconnectAttempts = 0;
-    let reconnectTimer: number | undefined;
-    let currentSocket: WebSocket | null = null;
-
-    function scheduleReconnect() {
-      if (!active) return;
-      reconnectAttempts += 1;
-      const delay = Math.min(1_000 * (2 ** Math.min(reconnectAttempts - 1, 5)), 30_000);
-      setRetryDelay(delay);
-      setConnectionState("disconnected");
-      reconnectTimer = window.setTimeout(() => {
-        setRetryDelay(null);
-        setConnectionState("reconnecting");
-        connect();
-      }, delay);
-    }
-
-    function connect() {
-      if (!active) return;
-      setConnectionState(reconnectAttempts === 0 ? "connecting" : "reconnecting");
-      try {
-        const socket = new WebSocket(alertWebSocketUrl());
-        currentSocket = socket;
-        socket.onopen = () => {
-          if (!active || currentSocket !== socket) return;
-          reconnectAttempts = 0;
-          setRetryDelay(null);
-          setConnectionState("connected");
-        };
-        socket.onmessage = (message) => {
-          if (!active || currentSocket !== socket) return;
-          let payload: unknown;
-          try {
-            payload = JSON.parse(String(message.data));
-          } catch {
-            setMessageWarning("An unreadable real-time message was ignored.");
-            return;
-          }
-          if (!isAlertEvent(payload)) {
-            setMessageWarning("A real-time message did not match the alert format and was ignored.");
-            return;
-          }
-
-          setMessageWarning("");
-          if (!rememberLiveEvent(seenEventIds.current, payload.event_id)) return;
-          setRecentAlerts((alerts) => [payload, ...alerts].slice(0, 50));
-          setToastAlerts((toasts) => enqueueAlertToast(toasts, payload));
-          const timer = window.setTimeout(() => {
-            toastTimers.current.delete(payload.event_id);
-            setToastAlerts((toasts) => removeAlertToast(toasts, payload.event_id));
-          }, 7_000);
-          toastTimers.current.set(payload.event_id, timer);
-          // Only live messages reach this callback; API history never creates desktop notifications.
-          showDesktopAlert(payload, { enabled: savedNotificationPreference() });
-        };
-        socket.onerror = () => socket.close();
-        socket.onclose = () => {
-          if (!active || currentSocket !== socket) return;
-          currentSocket = null;
-          scheduleReconnect();
-        };
-      } catch {
-        scheduleReconnect();
-      }
-    }
-
-    connect();
-    return () => {
-      active = false;
-      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
-      if (currentSocket) {
-        currentSocket.onopen = null;
-        currentSocket.onmessage = null;
-        currentSocket.onerror = null;
-        currentSocket.onclose = null;
-        currentSocket.close(1000, "Alerts page closed");
-        currentSocket = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => () => {
-    for (const timer of toastTimers.current.values()) window.clearTimeout(timer);
-    toastTimers.current.clear();
-  }, []);
-
-  function dismissToast(id: string) {
-    const timer = toastTimers.current.get(id);
-    if (timer !== undefined) window.clearTimeout(timer);
-    toastTimers.current.delete(id);
-    setToastAlerts((toasts) => removeAlertToast(toasts, id));
-  }
-
-  return { connectionState, retryDelay, recentAlerts, toastAlerts, dismissToast, messageWarning };
-}
-
 function formatDate(value: string): string {
   return formatLocalTimestamp(value);
-}
-
-function eventLabel(eventType: string): string {
-  return eventType === "entry" ? "Entry" : "Exit";
 }
 
 export function AlertsPage() {
@@ -199,7 +51,7 @@ export function AlertsPage() {
   const [eventType, setEventType] = useState<AlertEventType | "">("");
   const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-  const { connectionState, retryDelay, recentAlerts, toastAlerts, dismissToast, messageWarning } = useAlertNotifications();
+  const { connectionState, retryDelay, recentAlerts, messageWarning } = useAlerts();
 
   const geofencesQuery = useQuery({
     queryKey: ["geofences", ""],
@@ -218,6 +70,9 @@ export function AlertsPage() {
   });
   const geofences = geofencesQuery.data?.geofences ?? [];
   const vehicles = vehiclesQuery.data?.vehicles ?? [];
+  const selectedFormGeofence = geofences.find((geofence) => geofence.id === formGeofenceId);
+  const configurationPolicy = alertConfigurationPolicy(selectedFormGeofence);
+  const automaticRestrictedMonitoring = configurationPolicy.mode === "automatic";
   const alertRules = alertsQuery.data?.alerts ?? [];
   const rulePageData = pageItems(alertRules, rulePage, PAGE_SIZE);
   const livePageData = pageItems(recentAlerts, livePage, PAGE_SIZE);
@@ -252,6 +107,10 @@ export function AlertsPage() {
       setFormError("Choose a geofence for this alert rule.");
       return;
     }
+    if (automaticRestrictedMonitoring) {
+      setFormError("Restricted zones are monitored automatically for entry and exit events; a manual rule is not needed.");
+      return;
+    }
     if (!eventType) {
       setFormError("Choose entry, exit, or both events.");
       return;
@@ -265,31 +124,13 @@ export function AlertsPage() {
 
   return (
     <div className="space-y-7">
-      {toastAlerts.length > 0 && (
-        <div className="fixed right-4 top-4 z-[1000] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-3" aria-live="polite" aria-relevant="additions">
-          {toastAlerts.map(({ id, event }) => (
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xl" key={id} role="status">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <p className={`text-xs font-bold uppercase tracking-wide ${event.event_type === "entry" ? "text-emerald-700" : "text-amber-700"}`}>
-                Vehicle {event.event_type === "entry" ? "entered" : "exited"} a geofence
-              </p>
-              <AlertDetails event={event} compact />
-            </div>
-            <button aria-label={`Dismiss ${event.event_type} alert`} className="rounded-lg px-2 py-1 text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700" onClick={() => dismissToast(id)} type="button">×</button>
-          </div>
-        </div>
-          ))}
-        </div>
-      )}
-
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Notifications</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">Alerts</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">Configure geofence event rules and watch matching vehicle events arrive live.</p>
         </div>
-        <ConnectionIndicator state={connectionState} retryDelay={retryDelay} />
+        <AlertConnectionStatus state={connectionState} retryDelay={retryDelay} />
       </div>
 
       {messageWarning && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800" role="status">{messageWarning}</p>}
@@ -324,13 +165,27 @@ export function AlertsPage() {
                 getSearchText={geofenceSearchText}
                 getValue={geofenceValue}
                 label="Geofence"
-                onChange={setFormGeofenceId}
+                onChange={(id) => {
+                  setFormGeofenceId(id);
+                  setFormError("");
+                  if (alertConfigurationPolicy(geofences.find((geofence) => geofence.id === id)).mode === "automatic") {
+                    setFormVehicleId("");
+                    setEventType("");
+                  }
+                }}
                 options={geofences}
                 placeholder="Search geofences…"
                 value={formGeofenceId}
               />
               {geofencesQuery.isSuccess && geofences.length === 0 && <span className="mt-1 block text-[11px] text-slate-500">Create a geofence before configuring an alert.</span>}
             </label>
+            {automaticRestrictedMonitoring ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs leading-5 text-rose-900" role="status">
+                <p className="font-semibold">Automatically monitored</p>
+                <p>{configurationPolicy.notice}</p>
+              </div>
+            ) : (
+              <>
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Vehicle <span className="font-normal text-slate-400">(optional)</span></span>
               <SearchableSelect
@@ -362,11 +217,14 @@ export function AlertsPage() {
               </div>
             </fieldset>
 
+              </>
+            )}
+
             {formError && <InlineMessage kind="error" message={formError} />}
             {successMessage && <InlineMessage kind="success" message={successMessage} />}
             {configureAlert.isPending && <LoadingState title="Saving alert rule" message="The backend is validating this rule…" />}
-            <button className="w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300" disabled={configureAlert.isPending || geofencesQuery.isError || geofences.length === 0} type="submit">
-              {configureAlert.isPending ? "Saving rule…" : "Configure alert"}
+            <button className="w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300" disabled={configureAlert.isPending || geofencesQuery.isError || geofences.length === 0 || automaticRestrictedMonitoring} type="submit">
+              {automaticRestrictedMonitoring ? "Automatic monitoring active" : configureAlert.isPending ? "Saving rule…" : "Configure alert"}
             </button>
           </form>
           <p className="mt-4 border-t border-slate-100 pt-3 text-[11px] leading-5 text-slate-500">Configured rules can be viewed here. The backend does not provide edit or delete operations.</p>
@@ -418,22 +276,22 @@ export function AlertsPage() {
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">Live feed</p>
             <h2 className="mt-1 text-lg font-semibold text-slate-900">Recent notifications</h2>
-            <p className="mt-1 text-xs text-slate-500">Shows up to 50 alerts received while this page is open.</p>
+            <p className="mt-1 text-xs text-slate-500">Shows up to 50 events received across the application while it is open.</p>
           </div>
-          <ConnectionIndicator state={connectionState} retryDelay={retryDelay} />
+          <AlertConnectionStatus state={connectionState} retryDelay={retryDelay} />
         </div>
         <div className="mt-4">
           {recentAlerts.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 px-4 py-9 text-center">
               <p className="text-sm font-medium text-slate-700">No live alerts received yet</p>
-              <p className="mt-1 text-xs text-slate-500">The feed will show events matching configured rules when a vehicle crosses a boundary.</p>
+              <p className="mt-1 text-xs text-slate-500">Live events appear here while the application is open.</p>
             </div>
           ) : (
             <>
             <ol className="grid gap-3 md:grid-cols-2">
               {livePageData.items.map((alert) => (
                 <li className="rounded-xl border border-slate-200 p-4" key={alert.event_id}>
-                  <AlertDetails event={alert} />
+                  <LiveAlertCard event={alert} />
                 </li>
               ))}
             </ol>
@@ -462,22 +320,6 @@ function PaginationControls({ section, currentPage, pageCount, start, end, total
   );
 }
 
-function ConnectionIndicator({ state, retryDelay }: { state: ConnectionState; retryDelay: number | null }) {
-  const details: Record<ConnectionState, { label: string; className: string }> = {
-    connecting: { label: "Connecting to live alerts…", className: "bg-blue-50 text-blue-700 ring-blue-200" },
-    connected: { label: "Live alerts connected", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
-    reconnecting: { label: "Reconnecting to live alerts", className: "bg-amber-50 text-amber-800 ring-amber-200" },
-    disconnected: { label: "Live alerts disconnected", className: "bg-slate-100 text-slate-600 ring-slate-200" },
-  };
-  const detail = details[state];
-  return (
-    <div aria-live="polite" className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-[11px] font-semibold ring-1 ring-inset ${detail.className}`} role="status">
-      <span className={`h-2 w-2 rounded-full ${state === "connected" ? "bg-emerald-500" : state === "reconnecting" ? "animate-pulse bg-amber-500" : state === "connecting" ? "animate-pulse bg-blue-500" : "bg-slate-400"}`} />
-      <span>{detail.label}{state === "disconnected" && retryDelay !== null ? ` · retry in ${Math.ceil(retryDelay / 1000)}s` : ""}</span>
-    </div>
-  );
-}
-
 function AlertRuleRow({ rule }: { rule: AlertRule }) {
   return (
     <li className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
@@ -491,26 +333,6 @@ function AlertRuleRow({ rule }: { rule: AlertRule }) {
         <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${rule.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{rule.status}</span>
       </div>
     </li>
-  );
-}
-
-function AlertDetails({ event, compact = false }: { event: AlertEvent; compact?: boolean }) {
-  const isEntry = event.event_type === "entry";
-  return (
-    <div className={compact ? "mt-2 space-y-1.5" : "space-y-2"}>
-      {!compact && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${isEntry ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{eventLabel(event.event_type)}</span>
-          <time className="text-[10px] text-slate-500" dateTime={event.timestamp}>{formatDate(event.timestamp)}</time>
-        </div>
-      )}
-      <p className="text-sm font-semibold text-slate-900">{event.vehicle.vehicle_number} <span className="font-normal text-slate-600">· {event.vehicle.driver_name}</span></p>
-      <p className="text-xs text-slate-700">{event.geofence.geofence_name} <span className="text-slate-500">· {categoryNames[event.geofence.category]}</span></p>
-      <p className="text-[11px] tabular-nums text-slate-500">
-        {event.location.latitude.toFixed(6)}, {event.location.longitude.toFixed(6)}
-        {compact && <span className="ml-2">· {formatDate(event.timestamp)}</span>}
-      </p>
-    </div>
   );
 }
 

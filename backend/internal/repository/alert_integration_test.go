@@ -40,6 +40,7 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	ctx := context.Background()
+	originLat, originLon := findIsolatedAlertFixtureOrigin(t, pool)
 
 	vehicleID := id.NewVehicleID()
 	otherVehicleID := id.NewVehicleID()
@@ -75,14 +76,14 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 		}
 	}
 	for _, geofence := range []*model.Geofence{
-		{ID: geofenceID, Name: "Alert Test Zone " + geofenceID, Description: "test fixture " + geofenceID, Category: model.CategoryRestrictedZone,
-			Coordinates: [][]float64{{0, 0}, {2, 0}, {2, 2}, {0, 2}, {0, 0}}},
+		{ID: geofenceID, Name: "Alert Test Zone " + geofenceID, Description: "test fixture " + geofenceID, Category: model.CategoryDeliveryZone,
+			Coordinates: [][]float64{{originLat, originLon}, {originLat + 2, originLon}, {originLat + 2, originLon + 2}, {originLat, originLon + 2}, {originLat, originLon}}},
 		{ID: otherGeofenceID, Name: "Other Alert Test Zone " + otherGeofenceID, Description: "test fixture " + otherGeofenceID, Category: model.CategoryDeliveryZone,
-			Coordinates: [][]float64{{10, 10}, {12, 10}, {12, 12}, {10, 12}, {10, 10}}},
-		{ID: transitionSourceGeofenceID, Name: "Transition Source Zone " + transitionSourceGeofenceID, Description: "isolated transition fixture A", Category: model.CategoryRestrictedZone,
-			Coordinates: [][]float64{{40, -102}, {42, -102}, {42, -100}, {40, -100}, {40, -102}}},
+			Coordinates: [][]float64{{originLat + 10, originLon + 10}, {originLat + 12, originLon + 10}, {originLat + 12, originLon + 12}, {originLat + 10, originLon + 12}, {originLat + 10, originLon + 10}}},
+		{ID: transitionSourceGeofenceID, Name: "Transition Source Zone " + transitionSourceGeofenceID, Description: "configured-rule transition fixture A", Category: model.CategoryDeliveryZone,
+			Coordinates: [][]float64{{originLat + 20, originLon + 20}, {originLat + 22, originLon + 20}, {originLat + 22, originLon + 22}, {originLat + 20, originLon + 22}, {originLat + 20, originLon + 20}}},
 		{ID: transitionGeofenceID, Name: "Transition Destination Zone " + transitionGeofenceID, Description: "isolated overlapping transition fixture B", Category: model.CategoryDeliveryZone,
-			Coordinates: [][]float64{{41, -101}, {43, -101}, {43, -99}, {41, -99}, {41, -101}}},
+			Coordinates: [][]float64{{originLat + 21, originLon + 21}, {originLat + 23, originLon + 21}, {originLat + 23, originLon + 23}, {originLat + 21, originLon + 23}, {originLat + 21, originLon + 21}}},
 	} {
 		if err := geofenceRepo.Create(ctx, geofence); err != nil {
 			t.Fatalf("failed to create integration geofence: %v", err)
@@ -152,11 +153,11 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	// than the API's future-timestamp validation.
 	baseTime := time.Now().UTC().Add(-15 * time.Minute).Truncate(time.Second)
 
-	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: 5, Longitude: 5, Timestamp: baseTime.Format(time.RFC3339)}); err != nil {
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: originLat + 5, Longitude: originLon + 5, Timestamp: baseTime.Format(time.RFC3339)}); err != nil {
 		t.Fatalf("failed to establish baseline outside geofence: %v", err)
 	}
 	entryTime := baseTime.Add(time.Minute)
-	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: 1, Longitude: 1, Timestamp: entryTime.Format(time.RFC3339)}); err != nil {
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: originLat + 1, Longitude: originLon + 1, Timestamp: entryTime.Format(time.RFC3339)}); err != nil {
 		t.Fatalf("failed to enter geofence: %v", err)
 	}
 	entryEvent := receiveAlertEvent(t, events)
@@ -167,27 +168,45 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 		t.Fatal("entry alert was published before its violation was persisted")
 	}
 
-	exitTime := entryTime.Add(time.Minute)
-	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: 5, Longitude: 5, Timestamp: exitTime.Format(time.RFC3339)}); err != nil {
+	// The all-vehicle entry rule must match another vehicle. For this vehicle,
+	// both the global entry rule and specific `both` rule match, but only one
+	// notification should be published for the resulting violation.
+	otherBase := baseTime.Add(2 * time.Minute)
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: otherVehicleID, Latitude: originLat + 5, Longitude: originLon + 5, Timestamp: otherBase.Format(time.RFC3339)}); err != nil {
+		t.Fatalf("failed to establish second vehicle baseline: %v", err)
+	}
+	otherEntryTime := otherBase.Add(time.Minute)
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: otherVehicleID, Latitude: originLat + 1, Longitude: originLon + 1, Timestamp: otherEntryTime.Format(time.RFC3339)}); err != nil {
+		t.Fatalf("failed to enter configured geofence with second vehicle: %v", err)
+	}
+	allVehicleEvent := receiveAlertEvent(t, events)
+	if allVehicleEvent.EventType != "entry" || allVehicleEvent.Geofence.GeofenceID != geofenceID || allVehicleEvent.Vehicle.VehicleID != otherVehicleID {
+		t.Fatalf("all-vehicle entry rule did not produce the expected alert: %+v", allVehicleEvent)
+	}
+	if !receivePersistenceCheck(t, checks) {
+		t.Fatal("all-vehicle entry alert was published before its violation was persisted")
+	}
+
+	exitTime := otherEntryTime.Add(time.Minute)
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: vehicleID, Latitude: originLat + 5, Longitude: originLon + 5, Timestamp: exitTime.Format(time.RFC3339)}); err != nil {
 		t.Fatalf("failed to exit geofence: %v", err)
 	}
 	exitEvent := receiveAlertEvent(t, events)
-	if exitEvent.EventType != "exit" {
+	if exitEvent.EventType != "exit" || exitEvent.Geofence.GeofenceID != geofenceID || exitEvent.Vehicle.VehicleID != vehicleID {
 		t.Fatalf("expected exit alert, got %+v", exitEvent)
 	}
 	if !receivePersistenceCheck(t, checks) {
 		t.Fatal("exit alert was published before its violation was persisted")
 	}
 
-	// The direct-transition fixture is deliberately isolated from the other test
-	// polygons: the original fixtures are around (0, 0) and (10, 10); this
-	// isolated pair is around (41, -101). Each endpoint belongs to exactly one.
+	// The direct-transition fixture is isolated from the other fixture polygons.
+	// Its source and destination overlap, while its endpoints each belong to one.
 	transitionBase := baseTime.Add(2 * time.Minute)
-	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: transitionVehicleID, Latitude: 40.5, Longitude: -101.5, Timestamp: transitionBase.Format(time.RFC3339)}); err != nil {
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: transitionVehicleID, Latitude: originLat + 20.5, Longitude: originLon + 20.5, Timestamp: transitionBase.Format(time.RFC3339)}); err != nil {
 		t.Fatalf("failed to establish direct-transition baseline: %v", err)
 	}
 	transitionAt := transitionBase.Add(time.Minute)
-	transitionResult, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: transitionVehicleID, Latitude: 42.5, Longitude: -99.5, Timestamp: transitionAt.Format(time.RFC3339)})
+	transitionResult, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: transitionVehicleID, Latitude: originLat + 22.5, Longitude: originLon + 22.5, Timestamp: transitionAt.Format(time.RFC3339)})
 	if err != nil {
 		t.Fatalf("failed to update location across geofences: %v", err)
 	}
@@ -196,12 +215,24 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	}
 	var sawExitA, sawEntryB bool
 	for _, violation := range transitionResult.Violations {
-		sawExitA = sawExitA || (violation.GeofenceID == transitionSourceGeofenceID && violation.EventType == model.EventTypeExit)
-		sawEntryB = sawEntryB || (violation.GeofenceID == transitionGeofenceID && violation.EventType == model.EventTypeEntry)
+		if violation.GeofenceID == transitionSourceGeofenceID && violation.EventType == model.EventTypeExit {
+			if sawExitA {
+				t.Fatalf("direct transition generated duplicate exit-A violations: %+v", transitionResult.Violations)
+			}
+			sawExitA = true
+		} else if violation.GeofenceID == transitionGeofenceID && violation.EventType == model.EventTypeEntry {
+			if sawEntryB {
+				t.Fatalf("direct transition generated duplicate entry-B violations: %+v", transitionResult.Violations)
+			}
+			sawEntryB = true
+		} else {
+			t.Fatalf("direct transition generated an unexpected violation: %+v", violation)
+		}
 	}
 	if !sawExitA || !sawEntryB {
 		t.Fatalf("expected exit-A and entry-B violations, got %+v", transitionResult.Violations)
 	}
+	transitionAlertCounts := map[string]int{}
 	for range 2 {
 		event := receiveAlertEvent(t, events)
 		if event.Vehicle.VehicleID != transitionVehicleID ||
@@ -211,14 +242,18 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 		if !receivePersistenceCheck(t, checks) {
 			t.Fatalf("direct-transition alert %s/%s was published before persistence", event.Geofence.GeofenceID, event.EventType)
 		}
+		transitionAlertCounts[event.Geofence.GeofenceID+"/"+event.EventType]++
+	}
+	if transitionAlertCounts[transitionSourceGeofenceID+"/exit"] != 1 || transitionAlertCounts[transitionGeofenceID+"/entry"] != 1 {
+		t.Fatalf("expected exactly one direct-transition alert per configured rule, got %+v", transitionAlertCounts)
 	}
 
 	// A transition without a matching rule remains durable history but is not pushed.
-	otherBase := baseTime.Add(2 * time.Minute)
-	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: otherVehicleID, Latitude: 5, Longitude: 5, Timestamp: otherBase.Format(time.RFC3339)}); err != nil {
-		t.Fatalf("failed to establish second vehicle baseline: %v", err)
+	otherOutsideTime := exitTime.Add(time.Minute)
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: otherVehicleID, Latitude: originLat + 5, Longitude: originLon + 5, Timestamp: otherOutsideTime.Format(time.RFC3339)}); err != nil {
+		t.Fatalf("failed to move second vehicle outside configured geofence: %v", err)
 	}
-	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: otherVehicleID, Latitude: 11, Longitude: 11, Timestamp: otherBase.Add(time.Minute).Format(time.RFC3339)}); err != nil {
+	if _, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{VehicleID: otherVehicleID, Latitude: originLat + 11, Longitude: originLon + 11, Timestamp: otherOutsideTime.Add(time.Minute).Format(time.RFC3339)}); err != nil {
 		t.Fatalf("failed to enter unconfigured geofence: %v", err)
 	}
 	select {
@@ -262,12 +297,214 @@ func TestAlertAndViolationIntegration(t *testing.T) {
 	if err != nil || len(otherGeoRows) != 1 || otherTotal != 1 {
 		t.Fatalf("geofence filter did not return its single event: rows=%d total=%d err=%v", len(otherGeoRows), otherTotal, err)
 	}
-	otherVehicleRows, otherVehicleTotal, err := violationRepo.ListHistory(ctx, repository.ViolationFilters{VehicleID: otherVehicleID, Limit: 50})
+	otherVehicleRows, otherVehicleTotal, err := violationRepo.ListHistory(ctx, repository.ViolationFilters{VehicleID: otherVehicleID, GeofenceID: otherGeofenceID, Limit: 50})
 	if err != nil || len(otherVehicleRows) != 1 || otherVehicleTotal != 1 {
 		t.Fatalf("vehicle filter did not return its single event: rows=%d total=%d err=%v", len(otherVehicleRows), otherVehicleTotal, err)
 	}
 	if len(maxPage) > 0 && (maxPage[0].VehicleNumber == "" || maxPage[0].GeofenceName == "") {
 		t.Fatalf("history rows did not include joined names: %+v", maxPage[0])
+	}
+}
+
+// findIsolatedAlertFixtureOrigin finds a small coordinate cluster whose test
+// location points are outside all pre-existing geofences. This keeps the
+// configured-rule test independent of developer-created geofences without
+// deleting or modifying any shared database data.
+func findIsolatedAlertFixtureOrigin(t *testing.T, pool *pgxpool.Pool) (float64, float64) {
+	t.Helper()
+	candidates := [][2]float64{
+		{-60, -140}, {-40, -70}, {-20, 20}, {0, 100}, {25, -120},
+		{45, 40}, {55, -20}, {-50, 120}, {10, -40}, {35, 130},
+		{-30, 80}, {50, -100}, {5, 150}, {-10, -110}, {30, 0},
+	}
+	for _, candidate := range candidates {
+		lat, lon := candidate[0], candidate[1]
+		// These are all locations submitted by the test: the baseline/exit,
+		// main and other zone entries, and both direct-transition endpoints.
+		points := [][2]float64{
+			{lat + 5, lon + 5}, {lat + 1, lon + 1}, {lat + 11, lon + 11},
+			{lat + 20.5, lon + 20.5}, {lat + 22.5, lon + 22.5},
+		}
+		clear := true
+		for _, point := range points {
+			var covered bool
+			if err := pool.QueryRow(context.Background(), `
+				SELECT EXISTS (
+					SELECT 1 FROM geofences
+					WHERE ST_Covers(boundary, ST_SetSRID(ST_MakePoint($1, $2), 4326))
+				)
+			`, point[1], point[0]).Scan(&covered); err != nil {
+				t.Fatalf("failed to check alert fixture isolation against existing geofences: %v", err)
+			}
+			if covered {
+				clear = false
+				break
+			}
+		}
+		if clear {
+			return lat, lon
+		}
+	}
+	t.Fatalf("could not find an alert-test coordinate cluster outside existing geofences; no existing records were modified")
+	return 0, 0
+}
+
+func TestRestrictedGeofenceAutomaticallyAlertsAllVehiclesIntegration(t *testing.T) {
+	pool := setupTestDB(t)
+	if pool == nil {
+		return
+	}
+	t.Cleanup(pool.Close)
+	ctx := context.Background()
+
+	vehicleAID := id.NewVehicleID()
+	vehicleBID := id.NewVehicleID()
+	geofenceID := id.NewGeofenceID()
+	vehicleRepo := repository.NewVehicleRepository(pool)
+	geofenceRepo := repository.NewGeofenceRepository(pool)
+	locationRepo := repository.NewLocationRepository(pool)
+	alertRepo := repository.NewAlertRepository(pool)
+	checks := make(chan bool, 8)
+	events := make(chan model.AlertEvent, 8)
+	manager := service.NewAlertService(alertRepo, repository.NewViolationRepository(pool), &checkingPublisher{pool: pool, checks: checks, events: events})
+	locationService := service.NewLocationService(locationRepo, manager)
+
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM vehicles WHERE id = ANY($1)", []string{vehicleAID, vehicleBID}); err != nil {
+			t.Errorf("failed to clean up restricted-alert vehicles: %v", err)
+		}
+		if _, err := pool.Exec(cleanupCtx, "DELETE FROM geofences WHERE id = $1", geofenceID); err != nil {
+			t.Errorf("failed to clean up restricted-alert geofence: %v", err)
+		}
+	})
+	t.Cleanup(manager.Close)
+
+	for index, vehicleID := range []string{vehicleAID, vehicleBID} {
+		vehicle := &model.Vehicle{
+			ID: vehicleID, VehicleNumber: "TEST-RESTRICTED-" + vehicleID,
+			DriverName: "Restricted Zone Driver", VehicleType: "truck", Phone: "+1234567890",
+			Status: model.VehicleStatusActive, CreatedAt: time.Now().UTC().Add(time.Duration(index) * time.Second),
+		}
+		if err := vehicleRepo.Create(ctx, vehicle); err != nil {
+			t.Fatalf("failed to create restricted-alert vehicle: %v", err)
+		}
+	}
+	geofence := &model.Geofence{
+		ID: geofenceID, Name: "Automatic Restricted Zone " + geofenceID,
+		Description: "Restricted alerts are automatic for every vehicle", Category: model.CategoryRestrictedZone,
+		Coordinates: [][]float64{{70, -32}, {72, -32}, {72, -30}, {70, -30}, {70, -32}},
+		CreatedAt:   time.Now().UTC(),
+	}
+	if err := geofenceRepo.Create(ctx, geofence); err != nil {
+		t.Fatalf("failed to create restricted-alert geofence: %v", err)
+	}
+
+	// Vehicle A also has a matching manual rule. Each violation must still yield
+	// exactly one event; vehicle B has no manual rule but is monitored automatically.
+	vehicleAForRule := vehicleAID
+	if _, err := alertRepo.Create(ctx, &model.AlertRule{
+		ID: id.NewAlertID(), GeofenceID: geofenceID, VehicleID: &vehicleAForRule,
+		EventType: "both", Status: "active", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("failed to create the duplicate-prevention manual rule: %v", err)
+	}
+
+	baseTime := time.Now().UTC().Add(-15 * time.Minute).Truncate(time.Second)
+	for index, vehicleID := range []string{vehicleAID, vehicleBID} {
+		result, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{
+			VehicleID: vehicleID, Latitude: 75, Longitude: -35,
+			Timestamp: baseTime.Add(time.Duration(index) * time.Second).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatalf("failed to establish outside baseline for vehicle %s: %v", vehicleID, err)
+		}
+		if len(result.Violations) != 0 {
+			t.Fatalf("baseline generated transition events for vehicle %s: %+v", vehicleID, result.Violations)
+		}
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("initial baselines generated an alert: %+v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	entryTime := baseTime.Add(time.Minute)
+	for index, vehicleID := range []string{vehicleAID, vehicleBID} {
+		result, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{
+			VehicleID: vehicleID, Latitude: 71, Longitude: -31,
+			Timestamp: entryTime.Add(time.Duration(index) * time.Second).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatalf("failed to enter restricted zone for vehicle %s: %v", vehicleID, err)
+		}
+		if len(result.Violations) != 1 || result.Violations[0].EventType != model.EventTypeEntry || result.Violations[0].GeofenceID != geofenceID {
+			t.Fatalf("expected one restricted-zone entry violation for vehicle %s, got %+v", vehicleID, result.Violations)
+		}
+		event := receiveAlertEvent(t, events)
+		if event.EventType != "entry" || event.Geofence.GeofenceID != geofenceID || event.Vehicle.VehicleID != vehicleID {
+			t.Fatalf("unexpected automatic restricted-zone entry alert: %+v", event)
+		}
+		if !receivePersistenceCheck(t, checks) {
+			t.Fatalf("entry alert for vehicle %s was published before persistence", vehicleID)
+		}
+	}
+
+	stay, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{
+		VehicleID: vehicleAID, Latitude: 71.5, Longitude: -31.5,
+		Timestamp: entryTime.Add(3 * time.Second).Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("failed to keep vehicle A inside restricted zone: %v", err)
+	}
+	if len(stay.Violations) != 0 {
+		t.Fatalf("repeated inside location generated a duplicate violation: %+v", stay.Violations)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("repeated inside location generated a duplicate alert: %+v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	exitTime := entryTime.Add(time.Minute)
+	for index, vehicleID := range []string{vehicleAID, vehicleBID} {
+		result, err := locationService.UpdateLocation(ctx, service.UpdateLocationInput{
+			VehicleID: vehicleID, Latitude: 75, Longitude: -35,
+			Timestamp: exitTime.Add(time.Duration(index) * time.Second).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatalf("failed to exit restricted zone for vehicle %s: %v", vehicleID, err)
+		}
+		if len(result.Violations) != 1 || result.Violations[0].EventType != model.EventTypeExit || result.Violations[0].GeofenceID != geofenceID {
+			t.Fatalf("expected one restricted-zone exit violation for vehicle %s, got %+v", vehicleID, result.Violations)
+		}
+		event := receiveAlertEvent(t, events)
+		if event.EventType != "exit" || event.Geofence.GeofenceID != geofenceID || event.Vehicle.VehicleID != vehicleID {
+			t.Fatalf("unexpected automatic restricted-zone exit alert: %+v", event)
+		}
+		if !receivePersistenceCheck(t, checks) {
+			t.Fatalf("exit alert for vehicle %s was published before persistence", vehicleID)
+		}
+	}
+
+	var persistedViolations, vehicleBRules int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM violations WHERE geofence_id = $1 AND vehicle_id = ANY($2)`, geofenceID, []string{vehicleAID, vehicleBID}).Scan(&persistedViolations); err != nil {
+		t.Fatalf("failed to count restricted-zone violations: %v", err)
+	}
+	if persistedViolations != 4 {
+		t.Fatalf("expected exactly four persisted restricted-zone transitions, got %d", persistedViolations)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM alert_rules WHERE geofence_id = $1 AND vehicle_id = $2`, geofenceID, vehicleBID).Scan(&vehicleBRules); err != nil {
+		t.Fatalf("failed to verify vehicle B has no manual rule: %v", err)
+	}
+	if vehicleBRules != 0 {
+		t.Fatalf("expected vehicle B to have no manual alert rule, got %d", vehicleBRules)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("restricted violation produced an extra or duplicate notification: %+v", event)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
