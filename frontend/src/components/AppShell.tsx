@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { NavLink, Outlet } from "react-router";
 import { Icon, type IconName } from "./Icon";
 import { AlertProvider } from "./AlertProvider";
@@ -29,56 +30,58 @@ function Brand() {
 }
 
 export function AppShell() {
+  const [alertsCollapsed, setAlertsCollapsed] = useState(false);
+
   return (
     <AlertProvider>
-    <div className="min-h-screen bg-[#f5f7fb] text-slate-900">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col bg-[#14243b] text-white lg:flex">
-        <Brand />
-        <div className="px-5 pt-7 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Workspace</div>
-        <nav aria-label="Primary navigation" className="mt-3 space-y-1 px-3">
-          {navigation.map((item) => (
-            <NavigationLink key={item.to} {...item} />
-          ))}
-        </nav>
-        <div className="mt-auto p-4">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-            <p className="text-xs font-semibold text-white">MapUp Geofencing</p>
-            <p className="mt-1 text-xs leading-5 text-slate-400">A focused view of your vehicles and virtual boundaries.</p>
-          </div>
-        </div>
-      </aside>
-
-      <div className="lg:pl-64 xl:pr-[320px] 2xl:pr-[350px]">
-        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl">
-          <div className="mx-auto flex h-[68px] max-w-[1500px] items-center justify-between px-4 sm:px-7">
-            <div className="flex items-center gap-3 lg:hidden">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#14243b] text-cyan-300">
-                <span className="text-sm font-black">M</span>
-              </div>
-              <div>
-                <p className="text-sm font-bold text-slate-900">MapUp Fleet</p>
-                <p className="text-[11px] text-slate-500">Operations workspace</p>
-              </div>
-            </div>
-            <div className="hidden text-sm text-slate-500 lg:block">Fleet operations <span className="mx-2 text-slate-300">/</span> <span className="font-semibold text-slate-800">Workspace</span></div>
-            <div className="flex items-center gap-3">
-              <span className="hidden text-xs font-medium text-slate-500 sm:block">MapUp Geofencing Assessment</span>
-              <div aria-label="MapUp workspace" className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-800">MU</div>
-            </div>
-          </div>
-          <nav aria-label="Mobile navigation" className="flex gap-1 overflow-x-auto border-t border-slate-100 px-3 py-2 lg:hidden">
+      <div className="min-h-screen bg-[#f5f7fb] text-slate-900">
+        <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col bg-[#14243b] text-white lg:flex">
+          <Brand />
+          <div className="px-5 pt-7 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Workspace</div>
+          <nav aria-label="Primary navigation" className="mt-3 space-y-1 px-3">
             {navigation.map((item) => (
-              <NavigationLink key={item.to} {...item} compact />
+              <NavigationLink key={item.to} {...item} />
             ))}
           </nav>
-        </header>
+          <div className="mt-auto p-4">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+              <p className="text-xs font-semibold text-white">MapUp Geofencing</p>
+              <p className="mt-1 text-xs leading-5 text-slate-400">A focused view of your vehicles and virtual boundaries.</p>
+            </div>
+          </div>
+        </aside>
 
-        <main className="mx-auto max-w-[1500px] px-4 py-7 sm:px-7 sm:py-9">
-          <Outlet />
-        </main>
+        <div className={`transition-[padding] duration-200 lg:pl-64 ${alertsCollapsed ? "xl:pr-[52px]" : "xl:pr-[320px] 2xl:pr-[350px]"}`}>
+          <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl">
+            <div className="mx-auto flex h-[68px] max-w-[1500px] items-center justify-between px-4 sm:px-7">
+              <div className="flex items-center gap-3 lg:hidden">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#14243b] text-cyan-300">
+                  <span className="text-sm font-black">M</span>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-900">MapUp Fleet</p>
+                  <p className="text-[11px] text-slate-500">Operations workspace</p>
+                </div>
+              </div>
+              <div className="hidden text-sm text-slate-500 lg:block">Fleet operations <span className="mx-2 text-slate-300">/</span> <span className="font-semibold text-slate-800">Workspace</span></div>
+              <div className="flex items-center gap-3">
+                <span className="hidden text-xs font-medium text-slate-500 sm:block">MapUp Geofencing Assessment</span>
+                <div aria-label="MapUp workspace" className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-800">MU</div>
+              </div>
+            </div>
+            <nav aria-label="Mobile navigation" className="flex gap-1 overflow-x-auto border-t border-slate-100 px-3 py-2 lg:hidden">
+              {navigation.map((item) => (
+                <NavigationLink key={item.to} {...item} compact />
+              ))}
+            </nav>
+          </header>
+
+          <main className="mx-auto max-w-[1500px] px-4 py-7 sm:px-7 sm:py-9">
+            <Outlet />
+          </main>
+        </div>
+        <LiveAlertsPanel collapsed={alertsCollapsed} onCollapsedChange={setAlertsCollapsed} />
       </div>
-      <LiveAlertsPanel />
-    </div>
     </AlertProvider>
   );
 }

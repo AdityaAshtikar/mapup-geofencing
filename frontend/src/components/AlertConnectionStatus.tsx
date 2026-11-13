@@ -16,6 +16,7 @@ export function AlertConnectionStatus({ state, retryDelay, compact = false }: {
   return (
     <div aria-label={`Live alerts ${status.label.toLowerCase()}${state === "disconnected" && retryDelay !== null ? `, retry in ${Math.ceil(retryDelay / 1000)} seconds` : ""}`} aria-live="polite" className={`inline-flex min-w-0 items-center gap-2 rounded-full px-2.5 py-1.5 text-[10px] font-semibold ring-1 ring-inset ${status.color}`} role="status">
       <span className={`h-2 w-2 shrink-0 rounded-full ${status.dot}`} />
+      {compact && <span className="truncate">{status.label}</span>}
       {!compact && <span className="truncate">Live alerts {status.label.toLowerCase()}{state === "disconnected" && retryDelay !== null ? ` · retry in ${Math.ceil(retryDelay / 1000)}s` : ""}</span>}
     </div>
   );
